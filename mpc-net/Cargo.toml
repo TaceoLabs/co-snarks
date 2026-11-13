@@ -1,5 +1,5 @@
 [package]
-name = "mpc-net"
+name = "taceo-mpc-net"
 version = "0.5.0"
 description = "Networking layer for the MPC protocols in co-snarks"
 authors.workspace = true
@@ -15,6 +15,9 @@ keywords = ["mpc", "networking", "tls", "quic"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[lib]
+name = "mpc_net"
 
 [[example]]
 name = "bench"
