@@ -46,6 +46,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [dev-dependencies]
+ark-pallas = { workspace = true }
 co-groth16 = { version = "0.10.0", path = "../co-circom/co-groth16", features = [
     "verifier",
 ] }

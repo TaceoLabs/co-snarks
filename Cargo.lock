@@ -509,6 +509,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ark-pallas"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f26dbfc18163d3313389ce5d515aa675bb694b8ef64744006c5a2c88439c7133"
+dependencies = [
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-std 0.6.0",
+]
+
+[[package]]
 name = "ark-poly"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5295,6 +5306,7 @@ dependencies = [
  "ark-ec",
  "ark-ff 0.6.0",
  "ark-grumpkin",
+ "ark-pallas",
  "ark-std 0.6.0",
  "blake2 0.11.0",
  "blake3",

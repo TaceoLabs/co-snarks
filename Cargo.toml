@@ -46,6 +46,7 @@ ark-ec = { version = "0.6", default-features = false }
 ark-groth16 = { version = "0.6" }
 ark-ff = { version = "0.6", features = ["asm"] }
 ark-grumpkin = "0.6"
+ark-pallas = "0.6"
 ark-poly = "0.6"
 ark-relations = "0.6"
 ark-serialize = { version = "0.6", features = ["derive", "std"] }
