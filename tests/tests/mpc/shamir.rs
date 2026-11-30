@@ -1703,3 +1703,109 @@ mod shuffle {
         }
     }
 }
+
+mod sort {
+    use ark_ff::PrimeField;
+    use itertools::Itertools;
+    use mpc_core::protocols::shamir::{
+        self, arithmetic,
+        shuffle::{Rows, ShuffleState},
+        sort::{self, Position},
+        ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
+    };
+    use mpc_net::local::LocalNetwork;
+    use rand::Rng;
+
+    type Fr = ark_bn254::Fr;
+
+    /// Sorts two segments by keys of `key_bits` bits, with the bits and positions shared
+    /// over `P`, moves a column over another field into the sorted order and back.
+    fn sort_inner<P: PrimeField>(num_parties: usize, threshold: usize, key_bits: usize) {
+        const LEN: usize = 60;
+        const SPLIT: usize = 25;
+        let mut rng = rand::thread_rng();
+        let keys = (0..LEN)
+            .map(|_| rng.gen_range(0..1u64 << key_bits))
+            .collect_vec();
+        // Key and index, to see that the sort is stable
+        let payload = (0..LEN)
+            .map(|i| Fr::from(keys[i] * 1000 + i as u64))
+            .collect_vec();
+        let mut should_result = payload[..SPLIT].iter().copied().sorted().collect_vec();
+        should_result.extend(payload[SPLIT..].iter().copied().sorted());
+
+        let bits = (0..key_bits)
+            .flat_map(|bit| keys.iter().map(move |key| P::from(key >> bit & 1)))
+            .collect_vec();
+        let bits = shamir::share_field_elements(&bits, threshold, num_parties, &mut rng);
+        let rows = shamir::share_field_elements(&payload, threshold, num_parties, &mut rng);
+
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(bits.into_iter().zip(rows))
+            .map(|(net, (bits, rows))| {
+                std::thread::spawn(move || {
+                    let net = &net;
+                    let mut positions: ShamirState<P> =
+                        ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                            .unwrap()
+                            .into();
+                    let mut field: ShamirState<Fr> =
+                        ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                            .unwrap()
+                            .into();
+                    let mut shuffles = ShuffleState::new(num_parties, threshold, net).unwrap();
+                    let bits = bits.chunks(LEN).map(<[_]>::to_vec).collect_vec();
+                    let segments = [0..SPLIT, SPLIT..LEN];
+
+                    let rho = sort::sort_permutation(
+                        &bits,
+                        &segments,
+                        &mut shuffles,
+                        net,
+                        &mut positions,
+                    )
+                    .unwrap();
+                    let opened =
+                        sort::open_permutation(&rho, &mut [], &mut shuffles, net, &mut positions)
+                            .unwrap();
+                    let mut rows = Rows::new(ShamirPrimeFieldShare::convert_vec(rows), 1);
+                    opened
+                        .apply_inverse(&mut [&mut rows], &shuffles, net, field.dealing())
+                        .unwrap();
+                    let sorted = ShamirPrimeFieldShare::convert_vec_rev(rows.into_cells());
+                    let mut rows = Rows::new(ShamirPrimeFieldShare::convert_vec(sorted.clone()), 1);
+                    opened
+                        .apply(&mut [&mut rows], &shuffles, net, field.dealing())
+                        .unwrap();
+                    let restored = ShamirPrimeFieldShare::convert_vec_rev(rows.into_cells());
+                    (
+                        arithmetic::open_vec(&sorted, net, &mut field).unwrap(),
+                        arithmetic::open_vec(&restored, net, &mut field).unwrap(),
+                    )
+                })
+            })
+            .collect_vec();
+        for handle in handles {
+            let (sorted, restored) = handle.join().unwrap();
+            assert_eq!(sorted, should_result);
+            assert_eq!(restored, payload);
+        }
+    }
+
+    // One digit, and three digits of 4, 3 and 3 bits
+    #[test]
+    fn shamir_sort() {
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2)] {
+            for key_bits in [1, 3, 10] {
+                sort_inner::<Fr>(num_parties, threshold, key_bits);
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_sort_small_position_field() {
+        sort_inner::<Position>(3, 1, 10);
+        sort_inner::<Position>(5, 2, 6);
+    }
+}
