@@ -120,6 +120,12 @@ impl_field_uint!(ark_bls12_377::Fr, U256);
 impl_field_uint!(ark_bls12_381::Fr, U320, widened);
 impl_field_uint!(ark_bls12_377::Fq, U384);
 impl_field_uint!(ark_bls12_381::Fq, U384);
+// The Pasta fields are 255 bits, so they need the widened backend like the scalar field
+// of BLS12-381. `ark_vesta` re-exports these two types.
+#[cfg(feature = "pasta")]
+impl_field_uint!(ark_pallas::Fq, U320, widened);
+#[cfg(feature = "pasta")]
+impl_field_uint!(ark_pallas::Fr, U320, widened);
 
 // Note: `ark_grumpkin::Fr`/`Fq` are re-exports of `ark_bn254::Fq`/`Fr`
 // respectively, so they are already covered by the impls above. Adding an
@@ -183,5 +189,10 @@ mod tests {
         ark_bls12_381::Fr => bls12_381_fr,
         ark_bls12_377::Fq => bls12_377_fq,
         ark_bls12_381::Fq => bls12_381_fq,
+    );
+    #[cfg(feature = "pasta")]
+    field_uint_tests!(
+        ark_pallas::Fq => pallas_fq,
+        ark_pallas::Fr => pallas_fr,
     );
 }
