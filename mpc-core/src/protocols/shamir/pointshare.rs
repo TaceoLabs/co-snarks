@@ -4,7 +4,7 @@
 
 use ark_ec::CurveGroup;
 use ark_ec::short_weierstrass::{Affine, SWCurveConfig};
-use ark_ff::Zero;
+use ark_ff::{UniformRand, Zero};
 use mpc_net::Network;
 
 use super::{
@@ -91,6 +91,70 @@ pub fn scalar_mul<C: CurveGroup, N: Network>(
 ) -> eyre::Result<PointShare<C>> {
     let mul = (b * a).a;
     net.degree_reduce_point(state, mul)
+}
+
+/// Performs scalar multiplication between point shares and field shares, in one round for
+/// the whole batch and without correlated randomness.
+///
+/// The local products are shares of degree 2t in the exponent. The parties `0..=2t` deal
+/// their Lagrange-weighted product, each with a fresh random polynomial of degree t in
+/// the exponent; the sum of what they deal is a share of degree t again.
+pub fn scalar_mul_many<C: CurveGroup, N: Network>(
+    points: &[PointShare<C>],
+    scalars: &[FieldShare<C::ScalarField>],
+    net: &N,
+    state: &mut ShamirState<C::ScalarField>,
+) -> eyre::Result<Vec<PointShare<C>>> {
+    if points.len() != scalars.len() {
+        eyre::bail!(
+            "scalar_mul_many: length mismatch ({} != {})",
+            points.len(),
+            scalars.len()
+        );
+    }
+    let len = points.len();
+    let (id, n, t) = (state.id, state.num_parties, state.threshold);
+    let mut sum = vec![C::zero(); len];
+    if let Some(lambda) = state.mul_lagrange_2t.get(id).copied() {
+        let products = points
+            .iter()
+            .zip(scalars)
+            .map(|(point, scalar)| point.a * (scalar.a * lambda))
+            .collect::<Vec<_>>();
+        // Per point the coefficients of a random polynomial without constant term: the
+        // share of a party is the product plus a known multiple of the generator.
+        let rng = &mut state.rng_buffer.rng;
+        let coefficients = (0..len * t)
+            .map(|_| C::ScalarField::rand(rng))
+            .collect::<Vec<_>>();
+        for party in 0..n {
+            let x = C::ScalarField::from(party as u64 + 1);
+            let masks = (0..len)
+                .map(|i| {
+                    coefficients[i * t..(i + 1) * t]
+                        .iter()
+                        .rev()
+                        .fold(C::ScalarField::zero(), |acc, c| (acc + c) * x)
+                })
+                .collect::<Vec<_>>();
+            let masks = C::generator().batch_mul(&masks);
+            let shares = products.iter().zip(masks).map(|(p, mask)| *p + mask);
+            if party == id {
+                sum.iter_mut().zip(shares).for_each(|(sum, s)| *sum += s);
+            } else {
+                let shares = C::normalize_batch(&shares.collect::<Vec<_>>());
+                net.send_many(party, &shares)?;
+            }
+        }
+    }
+    for dealer in (0..=2 * t).filter(|dealer| *dealer != id) {
+        let shares = net.recv_many::<C::Affine>(dealer)?;
+        if shares.len() != len {
+            eyre::bail!("During scalar_mul_many in MPC: Invalid number of elements received");
+        }
+        sum.iter_mut().zip(shares).for_each(|(sum, s)| *sum += s);
+    }
+    Ok(PointShare::convert_vec_rev(sum))
 }
 
 /// Performs local part of scalar multiplication between a point share and a field share.
