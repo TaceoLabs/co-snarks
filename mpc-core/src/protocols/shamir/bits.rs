@@ -123,12 +123,28 @@ pub fn random_bits_both<A: PrimeField, B: PrimeField, N: Network>(
     ))
 }
 
+/// Binds a pool to the parties and threshold of the state it is first used with; shares of
+/// another sharing would give wrong results or lower the threshold unnoticed.
+fn bind<F: PrimeField>(
+    sharing: &mut Option<(usize, usize)>,
+    state: &ShamirState<F>,
+) -> eyre::Result<()> {
+    let of_state = (state.num_parties, state.threshold);
+    eyre::ensure!(
+        *sharing.get_or_insert(of_state) == of_state,
+        "pool of (n, t) = {sharing:?} used with a state of {of_state:?}"
+    );
+    Ok(())
+}
+
 /// daBits: random bits shared over GF(2^8) and over a prime field. They do not depend on
-/// any input, so they can be prepared ahead of time, all in the same rounds.
+/// any input, so they can be prepared ahead of time, all in the same rounds. A pool belongs
+/// to the parties and threshold of the state it is first used with.
 pub struct DaBits<F: PrimeField> {
     binary: Vec<Gf256>,
     field: Vec<ShamirShare<F>>,
     shortfall: usize,
+    sharing: Option<(usize, usize)>,
 }
 
 impl<F: PrimeField> Default for DaBits<F> {
@@ -137,6 +153,7 @@ impl<F: PrimeField> Default for DaBits<F> {
             binary: vec![],
             field: vec![],
             shortfall: 0,
+            sharing: None,
         }
     }
 }
@@ -161,6 +178,7 @@ impl<F: PrimeField> DaBits<F> {
         net: &N,
         state: &mut ShamirState<F>,
     ) -> eyre::Result<()> {
+        bind(&mut self.sharing, state)?;
         if n > 0 {
             let (binary, field) = Self::generate(n, net, state)?;
             self.binary.extend(binary);
@@ -191,6 +209,7 @@ impl<F: PrimeField> DaBits<F> {
         net: &N,
         state: &mut ShamirState<F>,
     ) -> eyre::Result<(Vec<Gf256>, Vec<ShamirShare<F>>)> {
+        bind(&mut self.sharing, state)?;
         let prepared = n.min(self.len());
         let at = self.len() - prepared;
         let mut binary = self.binary.split_off(at);
@@ -525,13 +544,15 @@ fn block_prefixes() -> [[(u16, u16); BLOCK]; 16] {
 /// `m + ceil(log2(t + 1))` bits.
 ///
 /// They do not depend on any input, so they can be prepared ahead of time, all in the same
-/// rounds; each masks one full decomposition ([`decompose`]).
+/// rounds; each masks one full decomposition ([`decompose`]). They belong to the parties and
+/// threshold of the state which generated them.
 pub struct EdaBits<F: PrimeField> {
     values: Vec<ShamirShare<F>>,
     bits: Vec<Vec<Gf256>>,
     /// [`block_monomials`] of the bits.
     monomials: Vec<Vec<Gf256>>,
     shortfall: usize,
+    sharing: Option<(usize, usize)>,
 }
 
 impl<F: PrimeField> Default for EdaBits<F> {
@@ -541,6 +562,7 @@ impl<F: PrimeField> Default for EdaBits<F> {
             bits: vec![],
             monomials: vec![],
             shortfall: 0,
+            sharing: None,
         }
     }
 }
@@ -553,6 +575,7 @@ impl<F: PrimeField> EdaBits<F> {
         state: &mut ShamirState<F>,
     ) -> eyre::Result<Self> {
         let m = mask_bits::<F>()?;
+        let sharing = Some((state.num_parties, state.threshold));
         let dealers: Vec<usize> = (0..=state.threshold).collect();
         let own = own_bits(state, count * m);
         let own_values: Option<Vec<F>> = own.as_ref().map(|bits| {
@@ -600,6 +623,7 @@ impl<F: PrimeField> EdaBits<F> {
             bits,
             monomials,
             shortfall: 0,
+            sharing,
         })
     }
 
@@ -616,6 +640,7 @@ impl<F: PrimeField> EdaBits<F> {
         net: &N,
         state: &mut ShamirState<F>,
     ) -> eyre::Result<()> {
+        bind(&mut self.sharing, state)?;
         if count > 0 {
             self.extend(Self::generate(count, net, state)?);
         }
@@ -644,6 +669,7 @@ impl<F: PrimeField> EdaBits<F> {
         net: &N,
         state: &mut ShamirState<F>,
     ) -> eyre::Result<Self> {
+        bind(&mut self.sharing, state)?;
         let prepared = count.min(self.len());
         let at = self.len() - prepared;
         let mut taken = Self {
@@ -651,6 +677,7 @@ impl<F: PrimeField> EdaBits<F> {
             bits: self.bits.split_off(at),
             monomials: self.monomials.split_off(at),
             shortfall: 0,
+            sharing: self.sharing,
         };
         if prepared < count {
             self.shortfall += count - prepared;
@@ -662,7 +689,7 @@ impl<F: PrimeField> EdaBits<F> {
 
 /// The bits of decomposed values, shared over GF(2^8), before the right candidate is
 /// selected: per value and candidate its selector, repeated for every bit, and the bits of
-/// the candidate. [`Self::open_masked`] selects, masks and opens in one round.
+/// the candidate. [`Self::open_masked`] selects, masks and opens in one round, once.
 pub struct Selection {
     select: Vec<Gf256>,
     bits: Vec<Gf256>,
@@ -684,8 +711,11 @@ impl Selection {
     /// The bits plus `masks`, opened: `num_bits` per value, least significant first, one
     /// value after the other. With the binary halves of daBits as masks, [`unmask`] gives
     /// the bits as shares of the field of the daBits, which need not be that of the values.
+    ///
+    /// The opened values hide the bits only as far as the masks do: every mask must be a
+    /// fresh shared random bit which is used nowhere else.
     pub fn open_masked<N: Network>(
-        &self,
+        self,
         masks: &[Gf256],
         net: &N,
         state: &mut dealing::Dealing,
@@ -881,9 +911,10 @@ fn select_to_field<F: PrimeField, N: Network>(
     state: &mut ShamirState<F>,
 ) -> eyre::Result<Vec<Vec<ShamirShare<F>>>> {
     let (masks, field_half) = dabits.take(selection.len(), net, state)?;
+    let num_bits = selection.num_bits;
     let opened = selection.open_masked(&masks, net, state.dealing())?;
     let bits = unmask(&opened, &field_half);
-    Ok(match selection.num_bits {
+    Ok(match num_bits {
         0 => vec![vec![]; count],
         num_bits => bits.chunks(num_bits).map(<[_]>::to_vec).collect(),
     })
