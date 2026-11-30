@@ -5,16 +5,16 @@
 //! into a Shamir sharing, degree reduction without the king, and moving a summand of an
 //! additive sharing from one party to others.
 //!
-//! All of this is secure against up to `t` semi-honest parties. The streams are derived
-//! from the pairwise seeds of the [`ShamirState`], each direction with its own stream, and
-//! both ends of a stream advance it in the same protocol steps.
+//! All of this is secure against up to `t` semi-honest parties. The streams are rngs seeded
+//! from the pairwise rngs of the [`ShamirState`], one per direction, and both ends of a
+//! stream advance it in the same protocol steps.
 
 use std::ops::{Add, Mul, Sub};
 
 use ark_ff::PrimeField;
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use mpc_net::Network;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 
 use super::{ShamirPrimeFieldShare, ShamirState, network::ShamirNetworkExt};
 use crate::RngType;
@@ -87,11 +87,6 @@ struct Streams {
     from: RngType,
 }
 
-/// The stream ids of the two directions of dealing between two parties. The pairwise rngs
-/// they share the key with stay on stream 0.
-const STREAM_UP: u64 = 1;
-const STREAM_DOWN: u64 = 2;
-
 /// What [`Dealing::deal_send`] hands to [`Dealing::deal_receive`]: the shares this party
 /// has without receiving them.
 pub struct Dealt<T> {
@@ -110,34 +105,25 @@ pub struct Dealing {
 }
 
 impl Dealing {
-    /// Derives the streams from the rngs shared with the other parties (ordered by party,
-    /// without this party) and leaves these untouched: the streams have the keys of the
-    /// rngs, but stream ids of their own.
+    /// Seeds the streams from the rngs shared with the other parties (ordered by party,
+    /// without this party), drawing two seeds from each.
     pub(super) fn new(
         id: usize,
         num_parties: usize,
         threshold: usize,
-        shared_rngs: &[RngType],
+        shared_rngs: &mut [RngType],
     ) -> Self {
         debug_assert_eq!(shared_rngs.len(), num_parties - 1);
         let streams = (0..num_parties)
             .map(|other| {
                 (other != id).then(|| {
-                    let rng = &shared_rngs[other - usize::from(other > id)];
-                    // One stream per direction of dealing
-                    let stream = |dealer: usize, receiver: usize| {
-                        let mut rng = rng.clone();
-                        rng.set_stream(match dealer < receiver {
-                            true => STREAM_UP,
-                            false => STREAM_DOWN,
-                        });
-                        rng.set_word_pos(0);
-                        rng
-                    };
-                    Streams {
-                        to: stream(id, other),
-                        from: stream(other, id),
-                    }
+                    let rng = &mut shared_rngs[other - usize::from(other > id)];
+                    // One stream per direction of dealing: first the one in which the
+                    // party with the lower id deals
+                    let up = RngType::from_seed(rng.r#gen());
+                    let down = RngType::from_seed(rng.r#gen());
+                    let (to, from) = if id < other { (up, down) } else { (down, up) };
+                    Streams { to, from }
                 })
             })
             .collect();

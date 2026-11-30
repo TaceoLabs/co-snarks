@@ -129,8 +129,7 @@ fn add_scaled_col<F: PrimeField>(acc: &mut [F], col: &[F], val: F) {
 /// given chunk of batches. All streams derived from one key are independent, which allows
 /// both involved parties to generate them in any order and in parallel.
 ///
-/// The keys are drawn from the pairwise rngs. Those themselves stay on stream 0; other
-/// streams of their keys belong to [`super::dealing`].
+/// The keys are drawn from the pairwise rngs.
 fn share_stream(
     key: &SeedType,
     dealer: usize,

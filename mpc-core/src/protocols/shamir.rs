@@ -69,7 +69,7 @@ impl<F: PrimeField> ShamirPreprocessing<F> {
 }
 
 impl<F: PrimeField> From<ShamirPreprocessing<F>> for ShamirState<F> {
-    fn from(value: ShamirPreprocessing<F>) -> Self {
+    fn from(mut value: ShamirPreprocessing<F>) -> Self {
         // We send in circles, so we need to receive from the last parties
         let id = value.id;
         let open_lagrange_t = lagrange_from_coeff(
@@ -101,7 +101,7 @@ impl<F: PrimeField> From<ShamirPreprocessing<F>> for ShamirState<F> {
             id,
             value.num_parties,
             value.threshold,
-            &value.rng_buffer.shared_rngs,
+            &mut value.rng_buffer.shared_rngs,
         );
 
         ShamirState {
@@ -294,12 +294,12 @@ impl<F: PrimeField> MpcState for ShamirState<F> {
 
     fn fork(&mut self, n: usize) -> eyre::Result<Self> {
         self.pairs_used += n;
-        let rng_buffer = self.rng_buffer.fork_with_pairs(n);
+        let mut rng_buffer = self.rng_buffer.fork_with_pairs(n);
         let dealing = dealing::Dealing::new(
             self.id,
             self.num_parties,
             self.threshold,
-            &rng_buffer.shared_rngs,
+            &mut rng_buffer.shared_rngs,
         );
         Ok(Self {
             id: self.id,
