@@ -1346,10 +1346,10 @@ mod binary_share {
 }
 
 mod bits {
-    use ark_ff::PrimeField;
+    use ark_ff::{AdditiveGroup, BigInteger, Field, One, PrimeField, Zero};
     use itertools::Itertools;
     use mpc_core::protocols::shamir::{
-        arithmetic, binary,
+        self, arithmetic, binary,
         bits::{self, DaBits},
         ShamirPreprocessing, ShamirState,
     };
@@ -1444,6 +1444,122 @@ mod bits {
             assert_eq!(bits, assert_bits(&converted));
             assert_eq!(bits, binary.iter().map(|b| b.0 == 1).collect_vec());
             assert!(binary.iter().all(|b| b.0 <= 1));
+        }
+    }
+
+    /// Shares `values` among the parties and runs `f` for all of them with their shares.
+    fn run_with_shares<O: Send + PartialEq + std::fmt::Debug + 'static>(
+        num_parties: usize,
+        threshold: usize,
+        values: &[ark_bn254::Fr],
+        f: impl Fn(Vec<shamir::ShamirPrimeFieldShare<ark_bn254::Fr>>, &LocalNetwork) -> O
+            + Send
+            + Sync
+            + Copy
+            + 'static,
+    ) -> O {
+        let shares =
+            shamir::share_field_elements(values, threshold, num_parties, &mut rand::thread_rng());
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| std::thread::spawn(move || f(shares, &net)))
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    #[test]
+    fn shamir_decompose_bounded() {
+        const COUNT: usize = 10;
+        for ((num_parties, threshold), num_bits) in
+            CONFIGS.into_iter().cartesian_product([0, 1, 13, 64, 140])
+        {
+            assert!(bits::bounded_fits::<ark_bn254::Fr>(num_bits, threshold));
+            // Uniform below 2^num_bits, and the largest such value
+            let mut values = (0..COUNT)
+                .map(|_| {
+                    let bits = (0..num_bits).map(|_| rand::random::<bool>());
+                    bits.fold(ark_bn254::Fr::from(0), |acc, bit| {
+                        acc.double() + ark_bn254::Fr::from(bit)
+                    })
+                })
+                .collect_vec();
+            values.push(ark_bn254::Fr::from(2).pow([num_bits as u64]) - ark_bn254::Fr::from(1));
+
+            let opened = run_with_shares(num_parties, threshold, &values, move |values, net| {
+                let mut state = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let mut dabits = DaBits::default();
+                let bits = bits::decompose_bounded(&values, num_bits, &mut dabits, net, &mut state)
+                    .unwrap();
+                assert!(bits.iter().all(|bits| bits.len() == num_bits));
+                arithmetic::open_vec(&bits.concat(), net, &mut state).unwrap()
+            });
+            let should_result = values
+                .iter()
+                .flat_map(|v| (0..num_bits).map(|i| v.into_bigint().get_bit(i)))
+                .collect_vec();
+            let is_result = opened
+                .iter()
+                .map(|bit| {
+                    assert!(bit.is_zero() || bit.is_one());
+                    bit.is_one()
+                })
+                .collect_vec();
+            assert_eq!(is_result, should_result);
+        }
+    }
+
+    #[test]
+    fn shamir_decompose_bounded_too_wide() {
+        assert!(!bits::bounded_fits::<ark_bn254::Fr>(152, 1));
+        let nets = LocalNetwork::new(3);
+        let handles = nets.into_iter().map(|net| {
+            std::thread::spawn(move || {
+                let mut state = state::<ark_bn254::Fr>(3, 1, &net);
+                bits::decompose_bounded_binary(&[Default::default()], 152, &net, &mut state)
+                    .is_err()
+            })
+        });
+        assert!(handles.collect_vec().into_iter().all(|h| h.join().unwrap()));
+    }
+
+    #[test]
+    fn shamir_lt_eq() {
+        const NUM_BITS: usize = 32;
+        for (num_parties, threshold) in CONFIGS {
+            let pairs: Vec<(u64, u64)> = vec![
+                (0, 0),
+                (0, 1),
+                (1, 0),
+                (u32::MAX as u64, u32::MAX as u64),
+                (0, u32::MAX as u64),
+                (u32::MAX as u64, 0),
+                (rand::random::<u32>() as u64, rand::random::<u32>() as u64),
+                (12345, 12346),
+            ];
+            let values = pairs
+                .iter()
+                .flat_map(|(a, b)| [*a, *b])
+                .map(ark_bn254::Fr::from)
+                .collect_vec();
+            let (less, equal) = run_with_shares(num_parties, threshold, &values, move |v, net| {
+                let mut state = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let mut dabits = DaBits::default();
+                let (a, b): (Vec<_>, Vec<_>) = v.iter().copied().tuples().unzip();
+                let (less, equal) =
+                    bits::lt_eq(&a, &b, NUM_BITS, &mut dabits, net, &mut state).unwrap();
+                (
+                    arithmetic::open_vec(&less, net, &mut state).unwrap(),
+                    arithmetic::open_vec(&equal, net, &mut state).unwrap(),
+                )
+            });
+            let as_field =
+                |bits: Vec<bool>| bits.into_iter().map(ark_bn254::Fr::from).collect_vec();
+            assert_eq!(less, as_field(pairs.iter().map(|(a, b)| a < b).collect()));
+            assert_eq!(equal, as_field(pairs.iter().map(|(a, b)| a == b).collect()));
         }
     }
 }
