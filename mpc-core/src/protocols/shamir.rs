@@ -23,6 +23,7 @@ pub mod network;
 pub mod pointshare;
 pub mod poly;
 mod rngs;
+pub mod shuffle;
 
 /// This type is used to construct a [`ShamirState`].
 /// Preprocess `amount` number of correlated randomness pairs that are consumed while using the protocol.
