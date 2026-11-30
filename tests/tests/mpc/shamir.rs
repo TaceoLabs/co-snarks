@@ -1564,6 +1564,143 @@ mod bits {
     }
 }
 
+// The full decomposition needs a modulus just above a power of two, as the Pasta fields
+// have; BN254 and BLS12-381 do not
+mod decompose {
+    use ark_ff::{BigInteger, One, PrimeField, UniformRand, Zero};
+    use itertools::{izip, Itertools};
+    use mpc_core::protocols::shamir::{
+        self, arithmetic,
+        bits::{self, DaBits, EdaBits},
+        ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
+    };
+    use mpc_net::local::LocalNetwork;
+
+    type Fq = ark_pallas::Fq;
+    const COUNT: usize = 6;
+
+    /// Shares `values` among the parties and runs `f` for all of them with their shares.
+    /// Returns the opened bits, which must be the same for all.
+    fn run_with_shares(
+        num_parties: usize,
+        threshold: usize,
+        values: &[Fq],
+        f: impl Fn(
+                Vec<ShamirPrimeFieldShare<Fq>>,
+                &LocalNetwork,
+                &mut ShamirState<Fq>,
+            ) -> Vec<Vec<ShamirPrimeFieldShare<Fq>>>
+            + Send
+            + Sync
+            + Copy
+            + 'static,
+    ) -> Vec<bool> {
+        let shares =
+            shamir::share_field_elements(values, threshold, num_parties, &mut rand::thread_rng());
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| {
+                std::thread::spawn(move || {
+                    let mut state = ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                        .unwrap()
+                        .into();
+                    let bits = f(shares, &net, &mut state).concat();
+                    arithmetic::open_vec(&bits, &net, &mut state).unwrap()
+                })
+            })
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        assert!(result.iter().all(|bit| bit.is_zero() || bit.is_one()));
+        result.iter().map(|bit| bit.is_one()).collect()
+    }
+
+    fn bits_of(values: &[Fq], num_bits: usize) -> Vec<bool> {
+        let bits = |v: &Fq| {
+            (0..num_bits)
+                .map(|i| v.into_bigint().get_bit(i))
+                .collect_vec()
+        };
+        values.iter().flat_map(bits).collect()
+    }
+
+    /// Random values, and those at the ends of the range.
+    fn values() -> Vec<Fq> {
+        let mut rng = rand::thread_rng();
+        let mut values = (0..COUNT - 3).map(|_| Fq::rand(&mut rng)).collect_vec();
+        values.extend([Fq::zero(), Fq::one(), -Fq::one()]);
+        values
+    }
+
+    #[test]
+    fn shamir_mask_bits() {
+        assert_eq!(bits::mask_bits::<Fq>().unwrap(), 254);
+        assert_eq!(bits::mask_bits::<ark_pallas::Fr>().unwrap(), 254);
+    }
+
+    // With prepared edaBits and daBits for a part of the values, and fresh ones for the rest
+    #[test]
+    fn shamir_decompose() {
+        for ((num_parties, threshold), num_bits) in [(3, 1), (4, 1), (5, 2), (7, 3)]
+            .into_iter()
+            .cartesian_product([255, 10])
+        {
+            let values = values();
+            let is_result = run_with_shares(
+                num_parties,
+                threshold,
+                &values,
+                move |values, net, state| {
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    edabits.prepare(COUNT - 2, net, state).unwrap();
+                    dabits.prepare(num_bits, net, state).unwrap();
+                    let bits =
+                        bits::decompose(&values, num_bits, &mut edabits, &mut dabits, net, state)
+                            .unwrap();
+                    assert_eq!((edabits.len(), edabits.shortfall()), (0, 2));
+                    assert_eq!(dabits.shortfall(), (COUNT - 1) * num_bits);
+                    bits
+                },
+            );
+            assert_eq!(is_result, bits_of(&values, num_bits));
+        }
+    }
+
+    #[test]
+    fn shamir_decompose_products() {
+        const NUM_BITS: usize = 255;
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            let (a, b, c) = (values(), values(), values());
+            let should_result = izip!(&a, &b, &c).map(|(a, b, c)| *a * b + c).collect_vec();
+            let inputs = [a, b, c].concat();
+            let is_result = run_with_shares(
+                num_parties,
+                threshold,
+                &inputs,
+                move |inputs, net, state| {
+                    let (a, rest) = inputs.split_at(COUNT);
+                    let (b, c) = rest.split_at(COUNT);
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    bits::decompose_products(
+                        a,
+                        b,
+                        c,
+                        NUM_BITS,
+                        &mut edabits,
+                        &mut dabits,
+                        net,
+                        state,
+                    )
+                    .unwrap()
+                },
+            );
+            assert_eq!(is_result, bits_of(&should_result, NUM_BITS));
+        }
+    }
+}
+
 mod shuffle {
     use itertools::Itertools;
     use mpc_core::protocols::shamir::{
