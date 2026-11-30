@@ -1634,6 +1634,31 @@ mod decompose {
         values
     }
 
+    /// Pools refuse a state with another threshold than the one they were filled with.
+    #[test]
+    fn shamir_pools_are_bound_to_the_sharing() {
+        let handles = LocalNetwork::new(5).into_iter().map(|net| {
+            std::thread::spawn(move || {
+                let mut low: ShamirState<Fq> =
+                    ShamirPreprocessing::new(5, 1, 0, &net).unwrap().into();
+                let mut high: ShamirState<Fq> =
+                    ShamirPreprocessing::new(5, 2, 0, &net).unwrap().into();
+                let mut dabits = DaBits::default();
+                dabits.prepare(1, &net, &mut low).unwrap();
+                assert!(dabits.take(1, &net, &mut high).is_err());
+                assert_eq!(dabits.take(1, &net, &mut low).unwrap().1.len(), 1);
+                let mut edabits = EdaBits::generate(1, &net, &mut low).unwrap();
+                assert!(edabits.take(1, &net, &mut high).is_err());
+                assert!(edabits.prepare(1, &net, &mut high).is_err());
+                assert_eq!(edabits.take(1, &net, &mut low).unwrap().len(), 1);
+            })
+        });
+        handles
+            .collect_vec()
+            .into_iter()
+            .for_each(|h| h.join().unwrap());
+    }
+
     #[test]
     fn shamir_mask_bits() {
         assert_eq!(bits::mask_bits::<Fq>().unwrap(), 254);
