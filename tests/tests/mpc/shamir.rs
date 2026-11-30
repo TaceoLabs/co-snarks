@@ -315,6 +315,32 @@ mod field_share {
         }
     }
 
+    #[test]
+    fn shamir_mul_add_open_vec() {
+        const LEN: usize = 10;
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2)] {
+            let mut rng = thread_rng();
+            let [x, y, z] = [(); 3].map(|_| {
+                (0..LEN)
+                    .map(|_| ark_bn254::Fr::rand(&mut rng))
+                    .collect_vec()
+            });
+            let should_result = izip!(&x, &y, &z).map(|(x, y, z)| x * y + z).collect_vec();
+            let [x, y, z] = [x, y, z]
+                .map(|v| shamir::share_field_elements(&v, threshold, num_parties, &mut rng));
+
+            let results = run_parties(izip!(x, y, z).collect(), move |(x, y, z), net| {
+                let mut state = ShamirPreprocessing::new(num_parties, threshold, LEN, net)
+                    .unwrap()
+                    .into();
+                arithmetic::mul_add_open_vec(&x, &y, &z, net, &mut state).unwrap()
+            });
+            for is_result in results {
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
+
     fn shamir_neg_inner(num_parties: usize, threshold: usize) {
         let mut rng = thread_rng();
         let x = ark_bn254::Fr::rand(&mut rng);
