@@ -1148,3 +1148,113 @@ mod curve_share {
         }
     }
 }
+
+mod binary_share {
+    use itertools::{izip, Itertools};
+    use mpc_core::protocols::shamir::{
+        binary::{self, Gf256},
+        ShamirPreprocessing, ShamirState,
+    };
+    use mpc_net::{local::LocalNetwork, Network};
+    use rand::{thread_rng, Rng};
+
+    const CONFIGS: [(usize, usize); 3] = [(3, 1), (4, 1), (5, 2)];
+
+    /// Runs `f` for all parties, the first of which gets `inputs`, and returns their results.
+    fn run_parties<I: Clone + Send + 'static, O: Send + 'static>(
+        num_parties: usize,
+        threshold: usize,
+        inputs: I,
+        f: impl Fn(Option<I>, &LocalNetwork, &mut ShamirState<ark_bn254::Fr>) -> O
+            + Send
+            + Sync
+            + Copy
+            + 'static,
+    ) -> Vec<O> {
+        let nets = LocalNetwork::new(num_parties);
+        let handles = nets
+            .into_iter()
+            .map(|net| {
+                let inputs = (net.id() == 0).then(|| inputs.clone());
+                std::thread::spawn(move || {
+                    let mut state = ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                        .unwrap()
+                        .into();
+                    f(inputs, &net, &mut state)
+                })
+            })
+            .collect_vec();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    fn random_bits(len: usize) -> Vec<Gf256> {
+        let mut rng = thread_rng();
+        (0..len).map(|_| Gf256::promote(rng.gen())).collect()
+    }
+
+    #[test]
+    fn shamir_binary_and_xor() {
+        const LEN: usize = 64;
+        for (num_parties, threshold) in CONFIGS {
+            let (a, b, c) = (random_bits(LEN), random_bits(LEN), random_bits(LEN));
+            // (a & b) ^ c ^ 1, and a & b & c
+            let should_result = izip!(&a, &b, &c)
+                .map(|(a, b, c)| *a * *b + *c + Gf256(1))
+                .chain(izip!(&a, &b, &c).map(|(a, b, c)| *a * *b * *c))
+                .collect_vec();
+
+            let inputs = [a, b, c].concat();
+            let results = run_parties(num_parties, threshold, inputs, |inputs, net, state| {
+                let state = state.dealing();
+                let shares = state
+                    .deal::<Gf256, _>(&[0], inputs.as_deref(), 3 * LEN, net)
+                    .unwrap();
+                let (a, rest) = shares[0].split_at(LEN);
+                let (b, c) = rest.split_at(LEN);
+                let ab = binary::and(a, b, net, state).unwrap();
+                let abc = binary::and(&ab, c, net, state).unwrap();
+                let mut res = izip!(ab, c)
+                    .map(|(ab, c)| ab + *c + Gf256::promote(true))
+                    .collect_vec();
+                res.extend(abc);
+                binary::open(&res, net, state).unwrap()
+            });
+            for is_result in results {
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_binary_open_sums_of_products() {
+        const LEN: usize = 64;
+        const SLOTS: usize = 8;
+        for (num_parties, threshold) in CONFIGS {
+            let (a, b, plus) = (random_bits(LEN), random_bits(LEN), random_bits(SLOTS));
+            let mut should_result = plus.clone();
+            for (p, (a, b)) in izip!(&a, &b).enumerate() {
+                should_result[p % SLOTS] += *a * *b;
+            }
+
+            let inputs = [a, b, plus].concat();
+            let results = run_parties(num_parties, threshold, inputs, |inputs, net, state| {
+                let state = state.dealing();
+                let shares = state
+                    .deal::<Gf256, _>(&[0], inputs.as_deref(), 2 * LEN + SLOTS, net)
+                    .unwrap();
+                let (a, rest) = shares[0].split_at(LEN);
+                let (b, plus) = rest.split_at(LEN);
+                // Twice, to also test that the streams of the zero sharings stay in step
+                let first =
+                    binary::open_sums_of_products(a, b, |p| p % SLOTS, plus, net, state).unwrap();
+                let second =
+                    binary::open_sums_of_products(a, b, |p| p % SLOTS, plus, net, state).unwrap();
+                assert_eq!(first, second);
+                first
+            });
+            for is_result in results {
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ pub use arithmetic::types::ShamirPrimeFieldShare;
 pub use pointshare::types::ShamirPointShare;
 
 pub mod arithmetic;
+pub mod binary;
 pub mod dealing;
 pub mod network;
 pub mod pointshare;
