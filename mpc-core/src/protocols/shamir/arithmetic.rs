@@ -289,14 +289,46 @@ pub fn mul_open_vec<F: PrimeField, N: Network>(
     if a.len() != b.len() {
         eyre::bail!("mul_open_vec: length mismatch ({} != {})", a.len(), b.len());
     }
-    // The product shares must be masked with degree-2t sharings of zero, otherwise the
-    // opened shares reveal the product of the two sharing polynomials and thus the inputs.
-    let zeros = state.zero_shares_2t(net, a.len())?;
-    let mul = izip!(a, b, zeros)
-        .map(|(a, b, zero)| a.a * b.a + zero)
-        .collect::<Vec<F>>();
+    let mul = izip!(a, b).map(|(a, b)| a.a * b.a).collect();
+    open_vec_2t(mul, net, state)
+}
 
-    let rcv = net.broadcast_next(state.num_parties, 2 * state.threshold + 1, mul)?;
+/// Opens `a[i] * b[i] + c[i]` in one round, without sharing the products first. See [`mul_open_vec`].
+///
+/// Consumes one correlated randomness pair per element to randomize the degree-2t sharings before they are opened.
+pub fn mul_add_open_vec<F: PrimeField, N: Network>(
+    a: &[ShamirShare<F>],
+    b: &[ShamirShare<F>],
+    c: &[ShamirShare<F>],
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<F>> {
+    if a.len() != b.len() || a.len() != c.len() {
+        eyre::bail!(
+            "mul_add_open_vec: length mismatch ({}, {}, {})",
+            a.len(),
+            b.len(),
+            c.len()
+        );
+    }
+    let mul = izip!(a, b, c).map(|(a, b, c)| a.a * b.a + c.a).collect();
+    open_vec_2t(mul, net, state)
+}
 
-    reconstruct_vec(a.len(), &rcv, &state.open_lagrange_2t)
+/// Opens shares of degree 2t, such as sums of products of two shares.
+///
+/// The shares are masked with degree-2t sharings of zero, otherwise the opened shares
+/// reveal the product of the two sharing polynomials and thus the inputs.
+fn open_vec_2t<F: PrimeField, N: Network>(
+    mut shares: Vec<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<F>> {
+    let len = shares.len();
+    let zeros = state.zero_shares_2t(net, len)?;
+    for (share, zero) in izip!(shares.iter_mut(), zeros) {
+        *share += zero;
+    }
+    let rcv = net.broadcast_next(state.num_parties, 2 * state.threshold + 1, shares)?;
+    reconstruct_vec(len, &rcv, &state.open_lagrange_2t)
 }
