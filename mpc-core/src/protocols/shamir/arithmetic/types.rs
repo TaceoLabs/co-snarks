@@ -1,14 +1,29 @@
 use ark_ff::PrimeField;
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+use serde::{Deserialize, Serialize};
 use std::mem::ManuallyDrop;
+
+use crate::serde_compat::{ark_de, ark_se};
 
 /// This type represents a Shamir-shared value. Since a Shamir-share of a field element is a field element, this is a wrapper over a field element.
 #[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, CanonicalSerialize, CanonicalDeserialize,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    CanonicalSerialize,
+    CanonicalDeserialize,
+    Serialize,
+    Deserialize,
 )]
 #[repr(transparent)]
+#[serde(transparent)]
 pub struct ShamirPrimeFieldShare<F: PrimeField> {
     /// The shamir share.
+    #[serde(serialize_with = "ark_se", deserialize_with = "ark_de")]
     pub a: F,
 }
 
@@ -116,6 +131,18 @@ mod unsafe_test {
         for (a, b) in rt_conv.iter().zip(rt_vec.iter()) {
             assert_eq!(*a, b.a)
         }
+    }
+
+    #[test]
+    fn serde_roundtrip() {
+        use ark_ff::UniformRand;
+        let mut rng = ChaCha12Rng::from_entropy();
+        let shares: Vec<_> = (0..ELEMENTS)
+            .map(|_| ShamirPrimeFieldShare::new(ark_bn254::Fr::rand(&mut rng)))
+            .collect();
+        let bytes = bincode::serialize(&shares).unwrap();
+        let back: Vec<ShamirPrimeFieldShare<ark_bn254::Fr>> = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(shares, back);
     }
 
     macro_rules! test_impl {
