@@ -3276,6 +3276,7 @@ dependencies = [
  "ark-ec",
  "ark-ff 0.6.0",
  "ark-grumpkin",
+ "ark-pallas",
  "ark-serialize 0.6.0",
  "bincode",
  "bytes",
