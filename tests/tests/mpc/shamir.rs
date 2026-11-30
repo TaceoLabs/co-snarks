@@ -1563,3 +1563,143 @@ mod bits {
         }
     }
 }
+
+mod shuffle {
+    use itertools::Itertools;
+    use mpc_core::protocols::shamir::{
+        self, arithmetic,
+        binary::{self, Gf256},
+        shuffle::{self, Rows, ShuffleState},
+        ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
+    };
+    use mpc_net::{local::LocalNetwork, Network};
+
+    const CONFIGS: [(usize, usize); 4] = [(3, 1), (4, 1), (5, 2), (7, 3)];
+    const LEN: usize = 100;
+    const WIDTH: usize = 2;
+
+    type Fr = ark_bn254::Fr;
+
+    /// Shares `values` among the parties and runs `f` for all of them with their shares.
+    /// Returns the result, which must be the same for all.
+    fn run_with_shares<O: Send + PartialEq + std::fmt::Debug + 'static>(
+        num_parties: usize,
+        threshold: usize,
+        values: &[Fr],
+        f: impl Fn(Vec<ShamirPrimeFieldShare<Fr>>, &LocalNetwork, &mut ShamirState<Fr>) -> O
+            + Send
+            + Sync
+            + Copy
+            + 'static,
+    ) -> O {
+        let shares =
+            shamir::share_field_elements(values, threshold, num_parties, &mut rand::thread_rng());
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| {
+                std::thread::spawn(move || {
+                    let mut state = ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                        .unwrap()
+                        .into();
+                    f(shares, &net, &mut state)
+                })
+            })
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    /// Row `i` is `(i, i + LEN)`.
+    fn rows() -> Vec<Fr> {
+        (0..LEN)
+            .flat_map(|i| [i, i + LEN])
+            .map(|v| Fr::from(v as u64))
+            .collect()
+    }
+
+    /// Asserts that `shuffled` has the rows of [`rows`] in another order.
+    fn assert_shuffled(shuffled: &[Fr]) {
+        let rows = rows();
+        assert_ne!(shuffled, rows);
+        let sorted = shuffled.chunks(WIDTH).sorted().collect_vec().concat();
+        assert_eq!(sorted, rows);
+    }
+
+    #[test]
+    fn shamir_shuffle_and_undo() {
+        for (num_parties, threshold) in CONFIGS {
+            let (shuffled, again, restored) =
+                run_with_shares(num_parties, threshold, &rows(), move |rows, net, state| {
+                    let mut shuffles = ShuffleState::new(num_parties, threshold, net).unwrap();
+                    let pi = shuffles.random_permutation(LEN);
+                    let mut run = |rows: &[_], undo| {
+                        shuffle::shuffle(&shuffles, &pi, rows, WIDTH, undo, net, state).unwrap()
+                    };
+                    let shuffled = run(&rows, false);
+                    // The same shuffle moves other rows in the same way
+                    let again = run(&rows, false);
+                    assert_ne!(shuffled, again);
+                    let restored = run(&shuffled, true);
+                    assert_eq!(state.pairs_used(), 0);
+                    (
+                        arithmetic::open_vec(&shuffled, net, state).unwrap(),
+                        arithmetic::open_vec(&again, net, state).unwrap(),
+                        arithmetic::open_vec(&restored, net, state).unwrap(),
+                    )
+                });
+            assert_shuffled(&shuffled);
+            assert_eq!(shuffled, again);
+            assert_eq!(restored, rows());
+        }
+    }
+
+    // Fresh permutations differ, and rows over GF(2^8) travel with those of a prime field
+    #[test]
+    fn shamir_shuffle_many() {
+        for (num_parties, threshold) in CONFIGS {
+            let (first, second, bytes) =
+                run_with_shares(num_parties, threshold, &rows(), move |rows, net, state| {
+                    let mut shuffles = ShuffleState::new(num_parties, threshold, net).unwrap();
+                    // Row `i` over GF(2^8) is the byte `i`, dealt by party 0
+                    let bytes = (net.id() == 0).then(|| (0..LEN as u8).map(Gf256).collect_vec());
+                    let bytes = state
+                        .dealing()
+                        .deal(&[0], bytes.as_deref(), LEN, net)
+                        .unwrap()
+                        .remove(0);
+
+                    let pi = shuffles.random_permutation(LEN);
+                    let mut field = Rows::new(ShamirPrimeFieldShare::convert_vec(rows.clone()), 2);
+                    let mut bytes = Rows::new(bytes, 1);
+                    shuffles
+                        .shuffle_many(
+                            &pi,
+                            &mut [&mut field, &mut bytes],
+                            false,
+                            net,
+                            state.dealing(),
+                        )
+                        .unwrap();
+                    let first = ShamirPrimeFieldShare::convert_vec_rev(field.into_cells());
+
+                    let pi = shuffles.random_permutation(LEN);
+                    let second =
+                        shuffle::shuffle(&shuffles, &pi, &rows, WIDTH, false, net, state).unwrap();
+                    (
+                        arithmetic::open_vec(&first, net, state).unwrap(),
+                        arithmetic::open_vec(&second, net, state).unwrap(),
+                        binary::open(&bytes.into_cells(), net, state.dealing()).unwrap(),
+                    )
+                });
+            assert_shuffled(&first);
+            assert_shuffled(&second);
+            assert_ne!(first, second);
+            let moved = first.iter().step_by(WIDTH).copied().collect_vec();
+            let bytes = bytes.iter().map(|b| Fr::from(b.0)).collect_vec();
+            assert_eq!(moved, bytes);
+        }
+    }
+}
