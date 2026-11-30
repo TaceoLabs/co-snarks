@@ -103,6 +103,9 @@ fn revolving_door(n: usize, t: usize) -> Vec<Vec<usize>> {
 pub trait Shuffled<N: Network> {
     /// The number of rows; fails if the cells do not fill rows.
     fn num_rows(&self) -> eyre::Result<usize>;
+    /// Reorders the rows by a public permutation: row `j` moves to position `targets[j]`,
+    /// or, without `scatter`, the row at position `targets[j]` moves to position `j`.
+    fn reorder(&mut self, targets: &[usize], scatter: bool);
     /// Turns the shares into the summand of this party, if it is one of the `holders`.
     fn start(&mut self, id: usize, holders: &[usize]);
     /// The pass of a group: the holders permute their summands, or undo that.
@@ -168,6 +171,20 @@ impl<T: ShareField, N: Network> Shuffled<N> for Rows<T> {
             self.width
         );
         Ok(self.cells.len() / self.width)
+    }
+
+    fn reorder(&mut self, targets: &[usize], scatter: bool) {
+        let width = self.width;
+        let mut out = vec![T::ZERO; self.cells.len()];
+        for (j, target) in targets.iter().enumerate() {
+            let (from, to) = match scatter {
+                true => (j, *target),
+                false => (*target, j),
+            };
+            out[to * width..(to + 1) * width]
+                .copy_from_slice(&self.cells[from * width..(from + 1) * width]);
+        }
+        self.cells = out;
     }
 
     fn start(&mut self, id: usize, holders: &[usize]) {
@@ -348,7 +365,7 @@ impl ShuffleState {
     pub fn shuffle_many<N: Network>(
         &self,
         shuffle: &Shuffle,
-        rows: &mut [&mut dyn Shuffled<N>],
+        rows: &mut [&mut (dyn Shuffled<N> + '_)],
         undo: bool,
         net: &N,
         dealing: &mut Dealing,
