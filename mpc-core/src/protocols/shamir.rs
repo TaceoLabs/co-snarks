@@ -16,6 +16,7 @@ pub use arithmetic::types::ShamirPrimeFieldShare;
 pub use pointshare::types::ShamirPointShare;
 
 pub mod arithmetic;
+pub mod dealing;
 pub mod network;
 pub mod pointshare;
 pub mod poly;
@@ -92,8 +93,16 @@ impl<F: PrimeField> From<ShamirPreprocessing<F>> for ShamirState<F> {
             .map(|x| evaluate_poly(&mul_reconstruct_with_zeros, F::from(x as u64)))
             .collect();
 
+        let dealing = dealing::Dealing::new(
+            id,
+            value.num_parties,
+            value.threshold,
+            &value.rng_buffer.shared_rngs,
+        );
+
         ShamirState {
             id,
+            dealing,
             num_parties: value.num_parties,
             threshold: value.threshold,
             open_lagrange_t,
@@ -126,6 +135,7 @@ pub struct ShamirState<F: PrimeField> {
     generation_amount: usize,
     pairs_used: usize,
     reserved: usize,
+    dealing: dealing::Dealing,
 }
 
 impl<F: PrimeField> ShamirState<F> {
@@ -197,6 +207,11 @@ impl<F: PrimeField> ShamirState<F> {
     /// value consumes one.
     pub fn pairs_used(&self) -> usize {
         self.pairs_used
+    }
+
+    /// The state for [`dealing`].
+    pub fn dealing(&mut self) -> &mut dealing::Dealing {
+        &mut self.dealing
     }
 
     /// The number of correlated randomness pairs in the buffer.
@@ -275,15 +290,23 @@ impl<F: PrimeField> MpcState for ShamirState<F> {
 
     fn fork(&mut self, n: usize) -> eyre::Result<Self> {
         self.pairs_used += n;
+        let rng_buffer = self.rng_buffer.fork_with_pairs(n);
+        let dealing = dealing::Dealing::new(
+            self.id,
+            self.num_parties,
+            self.threshold,
+            &rng_buffer.shared_rngs,
+        );
         Ok(Self {
             id: self.id,
+            dealing,
             num_parties: self.num_parties,
             threshold: self.threshold,
             open_lagrange_t: self.open_lagrange_t.clone(),
             open_lagrange_2t: self.open_lagrange_2t.clone(),
             mul_lagrange_2t: self.mul_lagrange_2t.clone(),
             mul_king_share_coeffs: self.mul_king_share_coeffs.clone(),
-            rng_buffer: self.rng_buffer.fork_with_pairs(n),
+            rng_buffer,
             generation_amount: self.generation_amount,
             pairs_used: 0,
             reserved: 0,

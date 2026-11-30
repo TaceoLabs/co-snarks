@@ -4,9 +4,9 @@ mod field_share {
     use itertools::{izip, Itertools};
     use mpc_core::{
         gadgets::poseidon2::Poseidon2,
-        protocols::shamir::{self, arithmetic, ShamirPreprocessing},
+        protocols::shamir::{self, arithmetic, dealing, ShamirPreprocessing, ShamirState},
     };
-    use mpc_net::local::LocalNetwork;
+    use mpc_net::{local::LocalNetwork, Network};
     use rand::thread_rng;
     use std::{str::FromStr, sync::mpsc};
 
@@ -377,6 +377,165 @@ mod field_share {
             for is_result in results {
                 assert_eq!(is_result, should_result);
             }
+        }
+    }
+
+    const CONFIGS: [(usize, usize); 3] = [(3, 1), (4, 1), (5, 2)];
+
+    /// Asserts that `shares` (per party) are sharings of degree `threshold` of `expected`.
+    fn assert_shared(
+        shares: &[Vec<shamir::ShamirPrimeFieldShare<ark_bn254::Fr>>],
+        threshold: usize,
+        expected: &[ark_bn254::Fr],
+    ) {
+        let num_parties = shares.len();
+        for first in 0..num_parties - threshold {
+            let parties = (first + 1..=first + threshold + 1).collect_vec();
+            let is_result = shamir::combine_field_elements(
+                &shares[first..=first + threshold],
+                &parties,
+                threshold,
+            )
+            .unwrap();
+            assert_eq!(is_result, expected);
+        }
+    }
+
+    fn random_values(len: usize) -> Vec<ark_bn254::Fr> {
+        let mut rng = thread_rng();
+        (0..len).map(|_| ark_bn254::Fr::rand(&mut rng)).collect()
+    }
+
+    // Several times, to also test that both ends of the streams stay in step
+    #[test]
+    fn shamir_deal() {
+        const LEN: usize = 10;
+        for (num_parties, threshold) in CONFIGS {
+            let dealers = (0..num_parties).rev().step_by(2).collect_vec();
+            let values = (0..num_parties).map(|_| random_values(LEN)).collect_vec();
+            let should_result = dealers.iter().map(|d| values[*d].clone()).collect_vec();
+
+            let results = run_parties(values, move |values, net| {
+                let dealers = (0..num_parties).rev().step_by(2).collect_vec();
+                let mut state: ShamirState<_> =
+                    ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                        .unwrap()
+                        .into();
+                let first = dealing::deal(&dealers, Some(&values), LEN, net, &mut state).unwrap();
+                // The halves on their own: two dealings in the same round
+                let dealing = state.dealing();
+                let [sent, also_sent] = [(); 2].map(|_| {
+                    dealing
+                        .deal_send(&dealers, Some(&values[..]), LEN, net)
+                        .unwrap()
+                });
+                let second = dealing.deal_receive(&dealers, sent, net).unwrap();
+                let third = dealing.deal_receive(&dealers, also_sent, net).unwrap();
+                assert_ne!(second, third);
+                let second = second
+                    .into_iter()
+                    .map(shamir::ShamirPrimeFieldShare::convert_vec_rev)
+                    .collect_vec();
+                assert_ne!(first, second);
+                assert_eq!(state.pairs_used(), 0);
+                (first, second)
+            });
+            for (i, expected) in should_result.iter().enumerate() {
+                let first = results.iter().map(|r| r.0[i].clone()).collect_vec();
+                let second = results.iter().map(|r| r.1[i].clone()).collect_vec();
+                assert_shared(&first, threshold, expected);
+                assert_shared(&second, threshold, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_deal_sum() {
+        const LEN: usize = 10;
+        for (num_parties, threshold) in CONFIGS {
+            let values = (0..num_parties).map(|_| random_values(LEN)).collect_vec();
+            let should_result = (0..LEN)
+                .map(|i| values[..=threshold].iter().map(|v| v[i]).sum())
+                .collect_vec();
+
+            let results = run_parties(values, move |values, net| {
+                let dealers = (0..=threshold).collect_vec();
+                let mut state = ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                    .unwrap()
+                    .into();
+                // Parties which do not deal do not need values
+                let values = dealers.contains(&net.id()).then_some(&values[..]);
+                dealing::deal_sum(&dealers, values, LEN, net, &mut state).unwrap()
+            });
+            assert_shared(&results, threshold, &should_result);
+        }
+    }
+
+    #[test]
+    fn shamir_degree_reduce_by_dealing() {
+        const LEN: usize = 10;
+        for (num_parties, threshold) in CONFIGS {
+            let mut rng = thread_rng();
+            let (x, y) = (random_values(LEN), random_values(LEN));
+            let should_result = izip!(&x, &y).map(|(x, y)| x * y * y).collect_vec();
+            let x_shares = shamir::share_field_elements(&x, threshold, num_parties, &mut rng);
+            let y_shares = shamir::share_field_elements(&y, threshold, num_parties, &mut rng);
+
+            let results = run_parties(izip!(x_shares, y_shares).collect(), move |(x, y), net| {
+                let mut state: ShamirState<_> =
+                    ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                        .unwrap()
+                        .into();
+                let mul = arithmetic::local_mul_vec(&x, &y);
+                let mul = dealing::degree_reduce_by_dealing(&mul, net, &mut state).unwrap();
+                let mul = arithmetic::local_mul_vec(&mul, &y);
+                let mul = dealing::degree_reduce_by_dealing(&mul, net, &mut state).unwrap();
+                assert_eq!(state.pairs_used(), 0);
+                mul
+            });
+            assert_shared(&results, threshold, &should_result);
+        }
+    }
+
+    // Moves each summand of an additive sharing among the first t + 1 parties to another
+    // party, one after the other
+    #[test]
+    fn shamir_hand_over() {
+        const LEN: usize = 10;
+        for (num_parties, threshold) in CONFIGS {
+            let values = (0..num_parties).map(|_| random_values(LEN)).collect_vec();
+            let should_result = (0..LEN)
+                .map(|i| values[..=threshold].iter().map(|v| v[i]).sum())
+                .collect_vec();
+
+            let results = run_parties(values, move |values, net| {
+                let id = net.id();
+                let mut state: ShamirState<ark_bn254::Fr> =
+                    ShamirPreprocessing::new(num_parties, threshold, 0, net)
+                        .unwrap()
+                        .into();
+                let mut holders = (0..=threshold).collect_vec();
+                let mut summand = holders.contains(&id).then_some(values);
+                for _ in 0..=threshold {
+                    let leaving = holders.remove(0);
+                    let entering = (leaving + threshold + 1) % num_parties;
+                    let piece = state
+                        .dealing()
+                        .hand_over(leaving, entering, &holders, summand.as_deref(), LEN, net)
+                        .unwrap();
+                    if id == leaving {
+                        summand = None;
+                    }
+                    if let Some(piece) = piece {
+                        let summand = summand.get_or_insert_with(|| vec![Zero::zero(); LEN]);
+                        izip!(summand.iter_mut(), piece).for_each(|(s, p)| *s += p);
+                    }
+                    holders.push(entering);
+                }
+                assert_eq!(summand.is_some(), holders.contains(&id));
+                dealing::deal_sum(&holders, summand.as_deref(), LEN, net, &mut state).unwrap()
+            });
+            assert_shared(&results, threshold, &should_result);
         }
     }
 
