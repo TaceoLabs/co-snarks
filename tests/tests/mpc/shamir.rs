@@ -1257,4 +1257,90 @@ mod binary_share {
             }
         }
     }
+
+    fn to_bits(value: u64, width: usize) -> Vec<Gf256> {
+        (0..width)
+            .map(|i| Gf256::promote(value >> i & 1 == 1))
+            .collect()
+    }
+
+    fn from_bits(bits: &[Gf256]) -> u64 {
+        assert!(bits.iter().all(|bit| bit.0 <= 1));
+        bits.iter()
+            .rev()
+            .fold(0, |acc, bit| acc << 1 | bit.0 as u64)
+    }
+
+    fn random_numbers(len: usize, width: usize) -> Vec<u64> {
+        let mut rng = thread_rng();
+        (0..len)
+            .map(|_| rng.gen::<u64>() & ((1 << width) - 1))
+            .collect()
+    }
+
+    const WIDTHS: [usize; 5] = [1, 2, 5, 16, 29];
+
+    #[test]
+    fn shamir_binary_add() {
+        const LEN: usize = 20;
+        for ((num_parties, threshold), width) in CONFIGS.into_iter().cartesian_product(WIDTHS) {
+            let (a, b) = (random_numbers(LEN, width), random_numbers(LEN, width));
+            let should_result = izip!(&a, &b).map(|(a, b)| a + b).collect_vec();
+
+            let inputs = a.iter().chain(&b).flat_map(|v| to_bits(*v, width));
+            let inputs = inputs.collect_vec();
+            let results = run_parties(num_parties, threshold, inputs, move |inputs, net, state| {
+                let state = state.dealing();
+                let shares = state
+                    .deal::<Gf256, _>(&[0], inputs.as_deref(), 2 * LEN * width, net)
+                    .unwrap();
+                let numbers = shares[0].chunks(width).map(<[_]>::to_vec).collect_vec();
+                let (a, b) = numbers.split_at(LEN);
+                let sums = binary::add(a, b, net, state).unwrap();
+                assert!(sums.iter().all(|sum| sum.len() == width + 1));
+                binary::open(&sums.concat(), net, state).unwrap()
+            });
+            for is_result in results {
+                let is_result = is_result.chunks(width + 1).map(from_bits).collect_vec();
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_binary_subtract_from_public() {
+        const LEN: usize = 20;
+        for ((num_parties, threshold), width) in CONFIGS.into_iter().cartesian_product(WIDTHS) {
+            let r = random_numbers(LEN, width);
+            let public = move |chain: usize| (0x9e3779b97f4a7c15u64 >> chain) & ((1 << width) - 1);
+            // The difference modulo 2^width with the borrow as the top bit
+            let should_result = (0..LEN)
+                .map(|i| public(i).wrapping_sub(r[i]) & ((1 << (width + 1)) - 1))
+                .collect_vec();
+            assert!((0..LEN).all(|i| (should_result[i] >> width == 1) == (public(i) < r[i])));
+
+            let inputs = r.iter().flat_map(|v| to_bits(*v, width)).collect_vec();
+            let results = run_parties(num_parties, threshold, inputs, move |inputs, net, state| {
+                let state = state.dealing();
+                let shares = state
+                    .deal::<Gf256, _>(&[0], inputs.as_deref(), LEN * width, net)
+                    .unwrap();
+                let r = shares[0].chunks(width).map(<[_]>::to_vec).collect_vec();
+                let operand = |chain: usize, i: usize| public(chain) >> i & 1 == 1;
+                let (differences, borrows) =
+                    binary::subtract_from_public(operand, &r, width, net, state).unwrap();
+                let bits = izip!(differences, borrows)
+                    .flat_map(|(mut difference, borrow)| {
+                        difference.push(borrow);
+                        difference
+                    })
+                    .collect_vec();
+                binary::open(&bits, net, state).unwrap()
+            });
+            for is_result in results {
+                let is_result = is_result.chunks(width + 1).map(from_bits).collect_vec();
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
 }

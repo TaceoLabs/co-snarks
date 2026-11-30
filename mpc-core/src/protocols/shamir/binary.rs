@@ -9,6 +9,9 @@
 //! Lagrange-weighted product (Gennaro, Rabin and Rabin, PODC 1998). One round and
 //! `n - 1 - t` bytes per gate and dealer, without correlated randomness.
 //!
+//! On top of the gates: addition of shared numbers and subtraction of a shared number from
+//! a public one, both with carries from a parallel-prefix circuit.
+//!
 //! The functions take the [`Dealing`] of a [`ShamirState`](super::ShamirState) of any
 //! field among the same parties.
 
@@ -284,6 +287,156 @@ pub fn open_sums_of_products<N: Network>(
         }
     }
     Ok(opened)
+}
+
+/// The carries of `chains` ripple chains of `width` bits, in `ceil(log2(width))` AND
+/// levels: bit `i` of a chain generates a carry (`generate[chain * width + i]`) or passes
+/// the incoming one on (`propagate`), never both. Element `chain * width + i` of the
+/// result is the carry out of bit `i` for no carry into bit 0.
+pub fn carries<N: Network>(
+    generate: Vec<Gf256>,
+    propagate: Vec<Gf256>,
+    chains: usize,
+    width: usize,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    carries_from(generate, propagate, chains, width, 0, net, state)
+}
+
+/// [`carries`] from level `first_level` on, for inputs that hold the prefixes within
+/// blocks of `2^first_level` bits already.
+pub fn carries_from<N: Network>(
+    mut generate: Vec<Gf256>,
+    mut propagate: Vec<Gf256>,
+    chains: usize,
+    width: usize,
+    first_level: usize,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    eyre::ensure!(
+        generate.len() == chains * width && propagate.len() == chains * width,
+        "carries: {chains} chains of {width} bits expected"
+    );
+    // Sklansky's prefix network: at each level, the upper half of every block of
+    // 2^(level + 1) bits absorbs the prefix of the lower half.
+    let mut level = first_level;
+    while 1 << level < width {
+        let upper = (0..width).filter(|i| (i >> level) & 1 == 1);
+        // (position, last position of the lower half, whether the block is the first)
+        let steps: Vec<(usize, usize, bool)> = (0..chains)
+            .flat_map(|chain| {
+                upper.clone().map(move |i| {
+                    let lower = ((i >> level) << level) - 1;
+                    (
+                        chain * width + i,
+                        chain * width + lower,
+                        i >> (level + 1) == 0,
+                    )
+                })
+            })
+            .collect();
+        // g <- g xor p g', and p <- p p' unless the prefix is complete.
+        let (mut lhs, mut rhs) = (vec![], vec![]);
+        for (at, lower, _) in &steps {
+            lhs.push(propagate[*at]);
+            rhs.push(generate[*lower]);
+        }
+        for (at, lower, _) in steps.iter().filter(|(_, _, first)| !first) {
+            lhs.push(propagate[*at]);
+            rhs.push(propagate[*lower]);
+        }
+        let products = and(&lhs, &rhs, net, state)?;
+        let (to_generate, to_propagate) = products.split_at(steps.len());
+        for ((at, _, _), product) in steps.iter().zip(to_generate) {
+            generate[*at] += *product;
+        }
+        let rest = steps.iter().filter(|(_, _, first)| !first);
+        for ((at, _, _), product) in rest.zip(to_propagate) {
+            propagate[*at] = *product;
+        }
+        level += 1;
+    }
+    Ok(generate)
+}
+
+/// The sums `a[v] + b[v]` of numbers given by their bits, least significant first: one
+/// bit more than the summands, which must have the same width for all `v`.
+pub fn add<N: Network>(
+    a: &[Vec<Gf256>],
+    b: &[Vec<Gf256>],
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Vec<Gf256>>> {
+    eyre::ensure!(a.len() == b.len(), "add: one summand per number");
+    let width = a.first().map_or(0, Vec::len);
+    eyre::ensure!(
+        a.iter().chain(b).all(|bits| bits.len() == width),
+        "add: summands of unequal widths"
+    );
+    if width == 0 {
+        return Ok(vec![vec![Gf256::ZERO]; a.len()]);
+    }
+    let (flat_a, flat_b) = (a.concat(), b.concat());
+    let generate = and(&flat_a, &flat_b, net, state)?;
+    let propagate: Vec<Gf256> = flat_a.iter().zip(&flat_b).map(|(a, b)| *a + *b).collect();
+    let carries = carries(generate, propagate.clone(), a.len(), width, net, state)?;
+    Ok((0..a.len())
+        .map(|v| {
+            let at = v * width;
+            let mut sum = vec![propagate[at]];
+            sum.extend((1..width).map(|i| propagate[at + i] + carries[at + i - 1]));
+            sum.push(carries[at + width - 1]);
+            sum
+        })
+        .collect())
+}
+
+/// The differences `C - r[chain]` of public numbers `C` and shared numbers over `width`
+/// bits, least significant first, and the borrow out of the top bit, which is `C < r`.
+/// `operand(chain, i)` is bit `i` of `C`; `r[chain]` holds at least `width` bits.
+pub fn subtract_from_public<N: Network>(
+    operand: impl Fn(usize, usize) -> bool,
+    r: &[Vec<Gf256>],
+    width: usize,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<(Vec<Vec<Gf256>>, Vec<Gf256>)> {
+    eyre::ensure!(
+        width > 0 && r.iter().all(|bits| bits.len() >= width),
+        "subtract_from_public: the subtrahends have fewer than {width} bits"
+    );
+    // The borrow out of bit i is r_i or the incoming borrow if C_i is 0, and r_i and the
+    // incoming borrow otherwise.
+    let (mut generate, mut propagate) = (vec![], vec![]);
+    for (chain, bits) in r.iter().enumerate() {
+        for (i, bit) in bits[..width].iter().enumerate() {
+            let (g, p) = match operand(chain, i) {
+                false => (*bit, *bit + Gf256::ONE),
+                true => (Gf256::ZERO, *bit),
+            };
+            generate.push(g);
+            propagate.push(p);
+        }
+    }
+    let borrows = carries(generate, propagate, r.len(), width, net, state)?;
+    let differences = (0..r.len())
+        .map(|chain| {
+            let at = chain * width;
+            (0..width)
+                .map(|i| {
+                    let incoming = match i {
+                        0 => Gf256::ZERO,
+                        _ => borrows[at + i - 1],
+                    };
+                    Gf256::promote(operand(chain, i)) + r[chain][i] + incoming
+                })
+                .collect()
+        })
+        .collect();
+    let out = (0..r.len()).map(|chain| borrows[chain * width + width - 1]);
+    Ok((differences, out.collect()))
 }
 
 #[cfg(test)]
