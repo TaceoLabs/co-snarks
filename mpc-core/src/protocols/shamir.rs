@@ -102,6 +102,8 @@ impl<F: PrimeField> From<ShamirPreprocessing<F>> for ShamirState<F> {
             mul_king_share_coeffs,
             rng_buffer: value.rng_buffer,
             generation_amount: Self::DEFAULT_PAIR_GEN_AMOUNT,
+            pairs_used: 0,
+            reserved: 0,
         }
     }
 }
@@ -122,6 +124,8 @@ pub struct ShamirState<F: PrimeField> {
     mul_king_share_coeffs: Vec<F>,
     rng_buffer: ShamirRng<F>,
     generation_amount: usize,
+    pairs_used: usize,
+    reserved: usize,
 }
 
 impl<F: PrimeField> ShamirState<F> {
@@ -152,6 +156,7 @@ impl<F: PrimeField> ShamirState<F> {
     /// Get a correlated randomness pair
     pub fn get_pair<N: Network>(&mut self, net: &N) -> eyre::Result<(F, F)> {
         self.ensure_pairs(net, 1)?;
+        self.pairs_used += 1;
         Ok((
             self.rng_buffer.r_t.pop().unwrap(),
             self.rng_buffer.r_2t.pop().unwrap(),
@@ -165,6 +170,7 @@ impl<F: PrimeField> ShamirState<F> {
         amount: usize,
     ) -> eyre::Result<(Vec<F>, Vec<F>)> {
         self.ensure_pairs(net, amount)?;
+        self.pairs_used += amount;
         let remaining = self.rng_buffer.r_t.len() - amount;
         Ok((
             self.rng_buffer.r_t.split_off(remaining),
@@ -184,6 +190,39 @@ impl<F: PrimeField> ShamirState<F> {
             net,
             (num_triples - present_triples).div_ceil(self.rng_buffer.get_size_per_batch()),
         )
+    }
+
+    /// The number of correlated randomness pairs taken from the buffer so far, including
+    /// those handed to forks. Each multiplication, each opened product and each random
+    /// value consumes one.
+    pub fn pairs_used(&self) -> usize {
+        self.pairs_used
+    }
+
+    /// The number of correlated randomness pairs in the buffer.
+    pub fn pairs_available(&self) -> usize {
+        self.rng_buffer.r_t.len()
+    }
+
+    /// Generates `pairs` correlated randomness pairs for what follows, in one exchange, on
+    /// top of what is still reserved. Pairs which were consumed before this call without a
+    /// reservation do not count against them; pairs consumed without one while a
+    /// reservation is outstanding do.
+    ///
+    /// Without a reservation the pairs are generated on demand in batches of doubling
+    /// size, of which the last one is mostly left over.
+    pub fn reserve<N: Network>(&mut self, net: &N, pairs: usize) -> eyre::Result<()> {
+        let reserved = self.reserved.max(self.pairs_used) + pairs;
+        self.buffer_triples(net, reserved - self.pairs_used)?;
+        self.reserved = reserved;
+        Ok(())
+    }
+
+    /// The pairs covered by [`Self::reserve`] so far, together with those consumed without
+    /// a reservation before the last call. If the reservations are exact, this equals
+    /// [`Self::pairs_used`] at the end.
+    pub fn reserved(&self) -> usize {
+        self.reserved
     }
 
     /// Returns this party's share of a fresh, uniformly random degree-2t sharing of zero.
@@ -235,6 +274,7 @@ impl<F: PrimeField> MpcState for ShamirState<F> {
     }
 
     fn fork(&mut self, n: usize) -> eyre::Result<Self> {
+        self.pairs_used += n;
         Ok(Self {
             id: self.id,
             num_parties: self.num_parties,
@@ -245,6 +285,8 @@ impl<F: PrimeField> MpcState for ShamirState<F> {
             mul_king_share_coeffs: self.mul_king_share_coeffs.clone(),
             rng_buffer: self.rng_buffer.fork_with_pairs(n),
             generation_amount: self.generation_amount,
+            pairs_used: 0,
+            reserved: 0,
         })
     }
 }
