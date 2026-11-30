@@ -1344,3 +1344,106 @@ mod binary_share {
         }
     }
 }
+
+mod bits {
+    use ark_ff::PrimeField;
+    use itertools::Itertools;
+    use mpc_core::protocols::shamir::{
+        arithmetic, binary,
+        bits::{self, DaBits},
+        ShamirPreprocessing, ShamirState,
+    };
+    use mpc_net::local::LocalNetwork;
+
+    const CONFIGS: [(usize, usize); 3] = [(3, 1), (4, 1), (5, 2)];
+    const LEN: usize = 64;
+
+    /// Runs `f` for all parties and returns the result, which must be the same for all.
+    fn run_parties<O: Send + PartialEq + std::fmt::Debug + 'static>(
+        num_parties: usize,
+        f: impl Fn(&LocalNetwork) -> O + Send + Sync + Copy + 'static,
+    ) -> O {
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .map(|net| std::thread::spawn(move || f(&net)))
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    fn state<F: PrimeField>(
+        num_parties: usize,
+        threshold: usize,
+        net: &LocalNetwork,
+    ) -> ShamirState<F> {
+        ShamirPreprocessing::new(num_parties, threshold, 0, net)
+            .unwrap()
+            .into()
+    }
+
+    /// Asserts that the values are bits and not all the same, and returns them.
+    fn assert_bits<F: PrimeField>(values: &[F]) -> Vec<bool> {
+        assert!(values.iter().all(|v| v.is_zero() || v.is_one()));
+        assert!(values.iter().any(|v| v.is_zero()) && values.iter().any(|v| v.is_one()));
+        values.iter().map(|v| v.is_one()).collect()
+    }
+
+    #[test]
+    fn shamir_random_bits() {
+        for (num_parties, threshold) in CONFIGS {
+            let bits = run_parties(num_parties, move |net| {
+                let mut state = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let bits = bits::random_bits(LEN, net, &mut state).unwrap();
+                assert_eq!(state.pairs_used(), LEN * threshold);
+                arithmetic::open_vec(&bits, net, &mut state).unwrap()
+            });
+            assert_bits(&bits);
+        }
+    }
+
+    #[test]
+    fn shamir_random_bits_both() {
+        for (num_parties, threshold) in CONFIGS {
+            let (a, b) = run_parties(num_parties, move |net| {
+                let mut state_a = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let mut state_b = state::<ark_bls12_381::Fr>(num_parties, threshold, net);
+                let (a, b) = bits::random_bits_both(LEN, net, &mut state_a, &mut state_b).unwrap();
+                (
+                    arithmetic::open_vec(&a, net, &mut state_a).unwrap(),
+                    arithmetic::open_vec(&b, net, &mut state_b).unwrap(),
+                )
+            });
+            assert_eq!(assert_bits(&a), assert_bits(&b));
+        }
+    }
+
+    // The halves of daBits share the same bits, and bits over GF(2^8) keep their value
+    // when they move to the field, with prepared daBits and with fresh ones
+    #[test]
+    fn shamir_dabits_to_field() {
+        const PREPARED: usize = 40;
+        for (num_parties, threshold) in CONFIGS {
+            let (binary, field, converted) = run_parties(num_parties, move |net| {
+                let mut state = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let (binary, field) = DaBits::generate(LEN, net, &mut state).unwrap();
+                let mut dabits = DaBits::default();
+                dabits.prepare(PREPARED, net, &mut state).unwrap();
+                assert_eq!(dabits.len(), PREPARED);
+                let converted = bits::to_field(&binary, &mut dabits, net, &mut state).unwrap();
+                assert!(dabits.is_empty());
+                assert_eq!(dabits.shortfall(), LEN - PREPARED);
+                (
+                    binary::open(&binary, net, state.dealing()).unwrap(),
+                    arithmetic::open_vec(&field, net, &mut state).unwrap(),
+                    arithmetic::open_vec(&converted, net, &mut state).unwrap(),
+                )
+            });
+            let bits = assert_bits(&field);
+            assert_eq!(bits, assert_bits(&converted));
+            assert_eq!(bits, binary.iter().map(|b| b.0 == 1).collect_vec());
+            assert!(binary.iter().all(|b| b.0 <= 1));
+        }
+    }
+}
