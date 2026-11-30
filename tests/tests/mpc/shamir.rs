@@ -937,7 +937,8 @@ mod curve_share {
 
     use ark_ff::UniformRand;
     use itertools::{izip, Itertools};
-    use mpc_core::protocols::shamir::{self, pointshare};
+    use mpc_core::protocols::shamir::{self, pointshare, ShamirPreprocessing, ShamirState};
+    use mpc_net::local::LocalNetwork;
     use rand::thread_rng;
 
     fn shamir_add_inner(num_parties: usize, threshold: usize) {
@@ -1092,5 +1093,58 @@ mod curve_share {
     fn shamir_scalar_mul_public_scalar() {
         shamir_scalar_mul_public_scalar_inner(3, 1);
         shamir_scalar_mul_public_scalar_inner(10, 4);
+    }
+
+    #[test]
+    fn shamir_scalar_mul_many() {
+        const LEN: usize = 5;
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2)] {
+            let mut rng = thread_rng();
+            let points = (0..LEN)
+                .map(|_| ark_bn254::G1Projective::rand(&mut rng))
+                .collect_vec();
+            let scalars = (0..LEN)
+                .map(|_| ark_bn254::Fr::rand(&mut rng))
+                .collect_vec();
+            let should_result = izip!(&points, &scalars).map(|(p, s)| *p * s).collect_vec();
+            let mut point_shares = vec![vec![]; num_parties];
+            for point in points {
+                let shares = shamir::share_curve_point(point, threshold, num_parties, &mut rng);
+                izip!(&mut point_shares, shares).for_each(|(p, s)| p.push(s));
+            }
+            let scalar_shares =
+                shamir::share_field_elements(&scalars, threshold, num_parties, &mut rng);
+
+            let nets = LocalNetwork::new(num_parties);
+            let handles = izip!(nets, point_shares, scalar_shares)
+                .map(|(net, points, scalars)| {
+                    std::thread::spawn(move || {
+                        let mut state: ShamirState<_> =
+                            ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                                .unwrap()
+                                .into();
+                        let res = pointshare::scalar_mul_many(&points, &scalars, &net, &mut state)
+                            .unwrap();
+                        assert_eq!(state.pairs_used(), 0);
+                        res
+                    })
+                })
+                .collect_vec();
+            let results = handles.into_iter().map(|h| h.join().unwrap()).collect_vec();
+
+            // The result must be a sharing of degree `threshold`
+            for first in 0..num_parties - threshold {
+                let parties = (first + 1..=first + threshold + 1).collect_vec();
+                for (i, expected) in should_result.iter().enumerate() {
+                    let shares = results[first..=first + threshold]
+                        .iter()
+                        .map(|r| r[i])
+                        .collect_vec();
+                    let is_result =
+                        shamir::combine_curve_point(&shares, &parties, threshold).unwrap();
+                    assert_eq!(is_result, *expected);
+                }
+            }
+        }
     }
 }
