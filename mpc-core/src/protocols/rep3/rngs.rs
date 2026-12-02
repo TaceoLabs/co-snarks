@@ -156,6 +156,12 @@ impl Rep3Rand {
         // probability < 2^-1000 and is asserted (identically on both parties), since
         // continuing would overlap the next chunk's region and reuse masks.
         const CHUNK: usize = 1024;
+        // A single chunk gains nothing from the thread pool, and waking it from a thread
+        // outside the pool costs far more than sampling. `len` is public, so the parties
+        // take the same branch.
+        if len <= CHUNK {
+            return (0..len).map(|_| self.masking_field_element()).collect();
+        }
         let budget = 2 * <F::BigInt as BigInteger>::NUM_LIMBS as u128 * CHUNK as u128 * 8;
         let (base1, base2) = (self.rng1.get_word_pos(), self.rng2.get_word_pos());
         let n_chunks = len.div_ceil(CHUNK);
