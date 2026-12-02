@@ -82,15 +82,16 @@ pub fn scalar_mul_public_scalar<C: CurveGroup>(
     a * b
 }
 
-/// Performs scalar multiplication between a point share and a field share.
+/// Performs scalar multiplication between a point share and a field share: a
+/// [`scalar_mul_many`] of one product, in one round and without correlated randomness.
 pub fn scalar_mul<C: CurveGroup, N: Network>(
     a: &PointShare<C>,
     b: FieldShare<C::ScalarField>,
     net: &N,
     state: &mut ShamirState<C::ScalarField>,
 ) -> eyre::Result<PointShare<C>> {
-    let mul = (b * a).a;
-    net.degree_reduce_point(state, mul)
+    let mut product = scalar_mul_many(std::slice::from_ref(a), &[b], net, state)?;
+    Ok(product.pop().expect("one product"))
 }
 
 /// Performs scalar multiplication between point shares and field shares, in one round for
@@ -113,6 +114,9 @@ pub fn scalar_mul_many<C: CurveGroup, N: Network>(
         );
     }
     let len = points.len();
+    if len == 0 {
+        return Ok(vec![]);
+    }
     let (id, n, t) = (state.id, state.num_parties, state.threshold);
     let mut sum = vec![C::zero(); len];
     if let Some(lambda) = state.mul_lagrange_2t.get(id).copied() {
@@ -127,17 +131,19 @@ pub fn scalar_mul_many<C: CurveGroup, N: Network>(
         let coefficients = (0..len * t)
             .map(|_| C::ScalarField::rand(rng))
             .collect::<Vec<_>>();
-        for party in 0..n {
-            let x = C::ScalarField::from(party as u64 + 1);
-            let masks = (0..len)
-                .map(|i| {
-                    coefficients[i * t..(i + 1) * t]
-                        .iter()
-                        .rev()
-                        .fold(C::ScalarField::zero(), |acc, c| (acc + c) * x)
+        // The multiples for all parties in one batch: one table of the generator.
+        let coefficients = &coefficients;
+        let masks = (0..n)
+            .flat_map(|party| {
+                let x = C::ScalarField::from(party as u64 + 1);
+                (0..len).map(move |i| {
+                    let coefficients = coefficients[i * t..(i + 1) * t].iter().rev();
+                    coefficients.fold(C::ScalarField::zero(), |acc, c| (acc + c) * x)
                 })
-                .collect::<Vec<_>>();
-            let masks = C::generator().batch_mul(&masks);
+            })
+            .collect::<Vec<_>>();
+        let masks = C::generator().batch_mul(&masks);
+        for (party, masks) in masks.chunks(len).enumerate() {
             let shares = products.iter().zip(masks).map(|(p, mask)| *p + mask);
             if party == id {
                 sum.iter_mut().zip(shares).for_each(|(sum, s)| *sum += s);

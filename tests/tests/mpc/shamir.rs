@@ -1095,6 +1095,43 @@ mod curve_share {
         shamir_scalar_mul_public_scalar_inner(10, 4);
     }
 
+    // The single product goes through the dealing as well: no pairs, any threshold
+    #[test]
+    fn shamir_scalar_mul() {
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2), (10, 4)] {
+            let mut rng = thread_rng();
+            let point = ark_bn254::G1Projective::rand(&mut rng);
+            let scalar = ark_bn254::Fr::rand(&mut rng);
+            let point_shares = shamir::share_curve_point(point, threshold, num_parties, &mut rng);
+            let scalar_shares =
+                shamir::share_field_element(scalar, threshold, num_parties, &mut rng);
+
+            let nets = LocalNetwork::new(num_parties);
+            let handles = izip!(nets, point_shares, scalar_shares)
+                .map(|(net, point, scalar)| {
+                    std::thread::spawn(move || {
+                        let mut state: ShamirState<_> =
+                            ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                                .unwrap()
+                                .into();
+                        let res = pointshare::scalar_mul(&point, scalar, &net, &mut state).unwrap();
+                        assert_eq!(state.pairs_used(), 0);
+                        res
+                    })
+                })
+                .collect_vec();
+            let results = handles.into_iter().map(|h| h.join().unwrap()).collect_vec();
+
+            // The result must be a sharing of degree `threshold`
+            for first in 0..num_parties - threshold {
+                let parties = (first + 1..=first + threshold + 1).collect_vec();
+                let shares = &results[first..=first + threshold];
+                let is_result = shamir::combine_curve_point(shares, &parties, threshold).unwrap();
+                assert_eq!(is_result, point * scalar);
+            }
+        }
+    }
+
     #[test]
     fn shamir_scalar_mul_many() {
         const LEN: usize = 5;
