@@ -1527,7 +1527,7 @@ mod bits {
     }
 
     #[test]
-    fn shamir_lt_eq() {
+    fn shamir_lt_and_eq_bounded() {
         const NUM_BITS: usize = 32;
         for (num_parties, threshold) in CONFIGS {
             let pairs: Vec<(u64, u64)> = vec![
@@ -1550,7 +1550,8 @@ mod bits {
                 let mut dabits = DaBits::default();
                 let (a, b): (Vec<_>, Vec<_>) = v.iter().copied().tuples().unzip();
                 let (less, equal) =
-                    bits::lt_eq(&a, &b, NUM_BITS, &mut dabits, net, &mut state).unwrap();
+                    bits::lt_and_eq_bounded(&a, &b, NUM_BITS, &mut dabits, net, &mut state)
+                        .unwrap();
                 (
                     arithmetic::open_vec(&less, net, &mut state).unwrap(),
                     arithmetic::open_vec(&equal, net, &mut state).unwrap(),

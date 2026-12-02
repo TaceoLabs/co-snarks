@@ -29,7 +29,7 @@
 //! its high part is hidden statistically by the high part of the number of an honest
 //! dealer. `c` is opened, and the bits of `x` are the low bits of `c - R`: an adder per
 //! further dealer and one subtraction from a public number, over `k` bits. Comparison
-//! ([`lt_eq`]) is a decomposition of the shifted difference.
+//! ([`lt_and_eq_bounded`]) is a decomposition of the shifted difference.
 //!
 //! # Bit decomposition of any value
 //!
@@ -380,7 +380,7 @@ fn products<F: PrimeField, N: Network>(
 /// `a < b`, and no other bit if `a == b`. A [`decompose_bounded`] of `num_bits + 1` bits
 /// and `num_bits` multiplications per pair.
 #[expect(clippy::type_complexity)]
-pub fn lt_eq<F: PrimeField, N: Network>(
+pub fn lt_and_eq_bounded<F: PrimeField, N: Network>(
     a: &[ShamirShare<F>],
     b: &[ShamirShare<F>],
     num_bits: usize,
@@ -390,7 +390,7 @@ pub fn lt_eq<F: PrimeField, N: Network>(
 ) -> eyre::Result<(Vec<ShamirShare<F>>, Vec<ShamirShare<F>>)> {
     eyre::ensure!(
         a.len() == b.len(),
-        "lt_eq: length mismatch ({} != {})",
+        "lt_and_eq_bounded: length mismatch ({} != {})",
         a.len(),
         b.len()
     );
