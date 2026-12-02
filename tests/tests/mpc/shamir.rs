@@ -1344,6 +1344,44 @@ mod binary_share {
         }
     }
 
+    // Exact where the width has room for the sum, and modulo 2^width where it has not
+    #[test]
+    fn shamir_binary_sum() {
+        const LEN: usize = 10;
+        const WIDTH: usize = 16;
+        for ((num_parties, threshold), summands, out) in
+            itertools::iproduct!(CONFIGS, [1, 2, 3, 4, 5, 7], [WIDTH + 3, WIDTH, 5])
+        {
+            let numbers = random_numbers(summands * LEN, WIDTH);
+            let should_result = (0..LEN)
+                .map(|v| {
+                    let sum: u64 = (0..summands).map(|s| numbers[s * LEN + v]).sum();
+                    sum & ((1 << out) - 1)
+                })
+                .collect_vec();
+
+            let inputs = numbers
+                .iter()
+                .flat_map(|v| to_bits(*v, WIDTH))
+                .collect_vec();
+            let results = run_parties(num_parties, threshold, inputs, move |inputs, net, state| {
+                let state = state.dealing();
+                let shares = state
+                    .deal::<Gf256, _>(&[0], inputs.as_deref(), summands * LEN * WIDTH, net)
+                    .unwrap();
+                let numbers = shares[0].chunks(WIDTH).map(<[_]>::to_vec).collect_vec();
+                let numbers = numbers.chunks(LEN).map(<[_]>::to_vec).collect_vec();
+                let sums = binary::sum(numbers, out, net, state).unwrap();
+                assert!(sums.len() == LEN && sums.iter().all(|sum| sum.len() == out));
+                binary::open(&sums.concat(), net, state).unwrap()
+            });
+            for is_result in results {
+                let is_result = is_result.chunks(out).map(from_bits).collect_vec();
+                assert_eq!(is_result, should_result);
+            }
+        }
+    }
+
     #[test]
     fn shamir_binary_subtract_from_public() {
         const LEN: usize = 20;
