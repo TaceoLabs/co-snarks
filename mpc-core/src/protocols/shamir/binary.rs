@@ -10,7 +10,8 @@
 //! `n - 1 - t` bytes per gate and dealer, without correlated randomness.
 //!
 //! On top of the gates: addition of shared numbers and subtraction of a shared number from
-//! a public one, both with carries from a parallel-prefix circuit.
+//! a public one, both with carries from a parallel-prefix circuit, and the sum of several
+//! numbers by carry-save addition.
 //!
 //! The functions take the [`Dealing`] of a [`ShamirState`](super::ShamirState) of any
 //! field among the same parties.
@@ -391,6 +392,98 @@ pub fn add<N: Network>(
             sum
         })
         .collect())
+}
+
+/// The sums modulo `2^width` of several numbers given by their bits, least significant
+/// first: element `v` of the result is the sum of `summands[s][v]` over `s`. Numbers
+/// shorter than `width` are extended with zeros, longer ones cut.
+///
+/// Three summands become two in one AND level, by carry-save addition: bit by bit their
+/// XOR, and their majority one position higher, which is one AND per bit. One adder
+/// ([`add`]) remains for the last two, so `k` summands take `k - 2` carry-save steps and
+/// one adder, not `k - 1` adders.
+pub fn sum<N: Network>(
+    summands: Vec<Vec<Vec<Gf256>>>,
+    width: usize,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Vec<Gf256>>> {
+    let count = summands.first().map_or(0, Vec::len);
+    eyre::ensure!(
+        !summands.is_empty() && summands.iter().all(|numbers| numbers.len() == count),
+        "sum: every summand needs the same number of numbers, and there must be one"
+    );
+    if width == 0 {
+        return Ok(vec![vec![]; count]);
+    }
+    // Per summand its numbers, one after the other at `width` bits each, and how many of
+    // the low bits can be set: the gates run over those only.
+    let mut summands: Vec<(usize, Vec<Gf256>)> = summands
+        .into_iter()
+        .map(|numbers| {
+            let used = numbers.iter().map(Vec::len).max().unwrap_or(0).min(width);
+            let fit = |mut number: Vec<Gf256>| {
+                number.resize(width, Gf256::ZERO);
+                number
+            };
+            (used, numbers.into_iter().flat_map(fit).collect())
+        })
+        .collect();
+    while summands.len() > 2 {
+        let (triples, rest) = summands.as_chunks::<3>();
+        let used = |[a, b, c]: &[(usize, Vec<Gf256>); 3]| a.0.max(b.0).max(c.0);
+        // Bit by bit `x xor y` of the low bits of two summands of a triple.
+        let xor = |x: &[Gf256], y: &[Gf256], used: usize| -> Vec<Gf256> {
+            let numbers = x.chunks(width).zip(y.chunks(width));
+            numbers
+                .flat_map(|(x, y)| x[..used].iter().zip(&y[..used]).map(|(x, y)| *x + *y))
+                .collect()
+        };
+        // The majority of a, b and c is a xor (a xor b)(a xor c).
+        let lhs: Vec<Vec<Gf256>> = triples
+            .iter()
+            .map(|triple| xor(&triple[0].1, &triple[1].1, used(triple)))
+            .collect();
+        let rhs: Vec<Vec<Gf256>> = triples
+            .iter()
+            .map(|triple| xor(&triple[0].1, &triple[2].1, used(triple)))
+            .collect();
+        let products = and(&lhs.concat(), &rhs.concat(), net, state)?;
+        let mut products = products.iter();
+        let mut next = Vec::with_capacity(triples.len() * 2 + rest.len());
+        for (triple, a_xor_b) in triples.iter().zip(&lhs) {
+            let used = used(triple);
+            let ([a, _, c], mut a_xor_b) = (triple, a_xor_b.iter());
+            let (mut xors, mut carries) = (vec![], vec![]);
+            for (a, c) in a.1.chunks(width).zip(c.1.chunks(width)) {
+                // The carries move up by one position; one beyond the width is dropped.
+                carries.push(Gf256::ZERO);
+                for (a, c) in a[..used].iter().zip(&c[..used]) {
+                    xors.push(*a_xor_b.next().expect("one per bit") + *c);
+                    carries.push(*a + *products.next().expect("one per bit"));
+                }
+                xors.resize(xors.len() + width - used, Gf256::ZERO);
+                carries.resize(carries.len() + width - used, Gf256::ZERO);
+                carries.truncate(xors.len());
+            }
+            next.push((used, xors));
+            next.push(((used + 1).min(width), carries));
+        }
+        next.extend(rest.iter().cloned());
+        summands = next;
+    }
+    let numbers = |flat: &[Gf256], used: usize| -> Vec<Vec<Gf256>> {
+        flat.chunks(width).map(|n| n[..used].to_vec()).collect()
+    };
+    let (used_last, last) = summands.pop().expect("at least one summand");
+    let Some((used_first, first)) = summands.pop() else {
+        return Ok(numbers(&last, width));
+    };
+    let used = used_first.max(used_last);
+    let mut sums = add(&numbers(&first, used), &numbers(&last, used), net, state)?;
+    sums.iter_mut()
+        .for_each(|sum| sum.resize(width, Gf256::ZERO));
+    Ok(sums)
 }
 
 /// The differences `C - r[chain]` of public numbers `C` and shared numbers over `width`

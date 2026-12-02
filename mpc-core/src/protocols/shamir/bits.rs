@@ -27,8 +27,9 @@
 //! `2^(k + STATISTICAL)` as a field element, and its low `k` bits over GF(2^8). With `R`
 //! their sum, `c = x + R` does not wrap around the modulus; its low bits are uniform, and
 //! its high part is hidden statistically by the high part of the number of an honest
-//! dealer. `c` is opened, and the bits of `x` are the low bits of `c - R`: an adder per
-//! further dealer and one subtraction from a public number, over `k` bits. Comparison
+//! dealer. `c` is opened, and the bits of `x` are the low bits of `c - R`: the sum of the
+//! low bits of the dealers ([`binary::sum`]) and one subtraction from a public number,
+//! over `k` bits. Comparison
 //! ([`lt_and_eq_bounded`]) is a decomposition of the shifted difference.
 //!
 //! # Bit decomposition of any value
@@ -313,16 +314,12 @@ pub fn decompose_bounded_binary<F: PrimeField, N: Network>(
     let masked: Vec<ShamirShare<F>> = values.iter().zip(&masks).map(|(x, r)| *x + *r).collect();
     let opened = arithmetic::open_vec(&masked, net, state)?;
 
-    // The low bits of the sum of the numbers of the dealers: adders modulo 2^num_bits.
+    // The low bits of the sum of the numbers of the dealers: the sum modulo 2^num_bits.
     let numbers = |dealt: &Vec<Gf256>| -> Vec<Vec<Gf256>> {
         dealt.chunks(num_bits).map(<[_]>::to_vec).collect()
     };
-    let mut dealt = dealt.iter().map(numbers);
-    let mut low = dealt.next().expect("at least one dealer");
-    for summand in dealt {
-        low = binary::add(&low, &summand, net, state.dealing())?;
-        low.iter_mut().for_each(|number| number.truncate(num_bits));
-    }
+    let summands = dealt.iter().map(numbers).collect();
+    let low = binary::sum(summands, num_bits, net, state.dealing())?;
     // The low bits of c - R are those of x.
     let operands: Vec<F::BigInt> = opened.iter().map(|c| c.into_bigint()).collect();
     let operand = |v: usize, i: usize| operands[v].get_bit(i);
@@ -590,32 +587,13 @@ impl<F: PrimeField> EdaBits<F> {
         let state = state.dealing();
         let dealt = state.deal(&dealers, own_bits.as_deref(), count * width, net)?;
 
-        // The bits of the sum of the numbers of the dealers: a tree of adders, each level
-        // one bit wider.
+        // The bits of the sum of the numbers of the dealers, which is below `(t + 1) 2^width`.
         let numbers = |dealt: &Vec<Gf256>| -> Vec<Vec<Gf256>> {
             dealt.chunks(width).map(<[_]>::to_vec).collect()
         };
-        let mut summands: Vec<Vec<Vec<Gf256>>> = dealt.iter().map(numbers).collect();
-        while summands.len() > 1 {
-            let (pairs, rest) = summands.as_chunks::<2>();
-            // All pairs of a level in one batch.
-            let lhs: Vec<Vec<Gf256>> = pairs.iter().flat_map(|[a, _]| a.iter().cloned()).collect();
-            let rhs: Vec<Vec<Gf256>> = pairs.iter().flat_map(|[_, b]| b.iter().cloned()).collect();
-            let sums = binary::add(&lhs, &rhs, net, state)?;
-            let mut next: Vec<Vec<Vec<Gf256>>> = match count {
-                0 => vec![vec![]; pairs.len()],
-                _ => sums.chunks(count).map(<[_]>::to_vec).collect(),
-            };
-            // A summand without a partner moves up, widened like the sums.
-            for mut alone in rest.iter().cloned() {
-                for number in &mut alone {
-                    number.push(Gf256::ZERO);
-                }
-                next.push(alone);
-            }
-            summands = next;
-        }
-        let bits = summands.pop().expect("at least one dealer");
+        let sum_width = width + dealers.len().next_power_of_two().ilog2() as usize;
+        let summands = dealt.iter().map(numbers).collect();
+        let bits = binary::sum(summands, sum_width, net, state)?;
         let monomials = block_monomials(&bits, net, state)?;
         Ok(Self {
             values,
