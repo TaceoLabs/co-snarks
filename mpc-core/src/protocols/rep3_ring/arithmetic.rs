@@ -326,7 +326,7 @@ where
 /// Performs a pow operation using a shared value as base and a public value as exponent.
 pub fn pow_public<T: IntRing2k, N: Network>(
     shared: RingShare<T>,
-    mut public: RingElement<T>,
+    public: RingElement<T>,
     net: &N,
     state: &mut Rep3State,
 ) -> eyre::Result<RingShare<T>>
@@ -334,17 +334,35 @@ where
     Standard: Distribution<T>,
 {
     // TODO: are negative exponents allowed in circom?
-    let mut res = promote_to_trivial_share(state.id, RingElement::one());
-    let mut shared: RingShare<T> = shared;
-    while !public.is_zero() {
-        if public.get_bit(0) == RingElement::one() {
-            public -= RingElement::one();
-            res = mul(res, shared, net, state)?;
+    // Least significant bit first. The squaring of the running power and the
+    // multiplication into the result are independent, so both go into the
+    // same round: `n - 1` squarings and `k - 1` multiplications in at most
+    // `n` rounds, for an `n`-bit exponent with `k` set bits.
+    let num_bits = public.bits();
+    let mut res = None;
+    let mut power = shared;
+    for bit in 0..num_bits {
+        let is_set = public.get_bit(bit) == RingElement::one();
+        // The power of the top bit is the last one needed
+        let square = bit + 1 < num_bits;
+        match res {
+            Some(acc) if is_set && square => {
+                let muls = mul_vec(&[acc, power], &[power, power], net, state)?;
+                res = Some(muls[0]);
+                power = muls[1];
+            }
+            Some(acc) if is_set => res = Some(mul(acc, power, net, state)?),
+            _ => {
+                if is_set {
+                    res = Some(power);
+                }
+                if square {
+                    power = mul(power, power, net, state)?;
+                }
+            }
         }
-        shared = mul(shared, shared, net, state)?;
-        public >>= 1;
     }
-    Ok(res)
+    Ok(res.unwrap_or_else(|| promote_to_trivial_share(state.id, RingElement::one())))
 }
 
 /// Returns 1 if lhs < rhs and 0 otherwise. Checks if one shared value is less than another shared value. The result is a shared value that has value 1 if the first shared value is less than the second shared value and 0 otherwise.

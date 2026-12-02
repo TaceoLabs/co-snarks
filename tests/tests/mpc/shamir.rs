@@ -1641,6 +1641,50 @@ mod bits {
             assert_eq!(equal, as_field(pairs.iter().map(|(a, b)| a == b).collect()));
         }
     }
+
+    #[test]
+    fn shamir_lt_bounded() {
+        for ((num_parties, threshold), num_bits) in CONFIGS
+            .into_iter()
+            .cartesian_product([0usize, 1, 5, 32, 120])
+        {
+            let max = match num_bits {
+                0 => 0u128,
+                _ => (1u128 << num_bits) - 1,
+            };
+            let random = || rand::random::<u128>() & max;
+            let mut pairs: Vec<(u128, u128)> = vec![
+                (0, 0),
+                (0, max),
+                (max, 0),
+                (max, max),
+                (max.saturating_sub(1), max),
+                (max, max.saturating_sub(1)),
+                (max / 2, max / 2 + max % 2),
+            ];
+            pairs.extend((0..6).map(|_| (random(), random())));
+            let equal = random();
+            pairs.push((equal, equal));
+            let values = pairs
+                .iter()
+                .flat_map(|(a, b)| [*a, *b])
+                .map(ark_bn254::Fr::from)
+                .collect_vec();
+            let less = run_with_shares(num_parties, threshold, &values, move |v, net| {
+                let mut state = state::<ark_bn254::Fr>(num_parties, threshold, net);
+                let mut dabits = DaBits::default();
+                let (a, b): (Vec<_>, Vec<_>) = v.iter().copied().tuples().unzip();
+                let less =
+                    bits::lt_bounded(&a, &b, num_bits, &mut dabits, net, &mut state).unwrap();
+                // One bit per pair reaches the field, and nothing is multiplied there.
+                assert_eq!(dabits.shortfall(), a.len());
+                assert_eq!(state.pairs_used(), a.len() * threshold);
+                arithmetic::open_vec(&less, net, &mut state).unwrap()
+            });
+            let should = pairs.iter().map(|(a, b)| ark_bn254::Fr::from(a < b));
+            assert_eq!(less, should.collect_vec(), "{num_bits} bits");
+        }
+    }
 }
 
 // The full decomposition works for every prime field: the mask is uniform in the field.
@@ -1648,7 +1692,7 @@ mod decompose {
     use ark_ff::{BigInteger, PrimeField};
     use itertools::{izip, Itertools};
     use mpc_core::protocols::shamir::{
-        self, arithmetic,
+        self, arithmetic, binary,
         bits::{self, DaBits, EdaBits},
         ShamirPreprocessing, ShamirPrimeFieldShare, ShamirState,
     };
@@ -1833,6 +1877,254 @@ mod decompose {
     #[test]
     fn shamir_decompose_products_bn254() {
         decompose_products::<ark_bn254::Fr>();
+    }
+
+    // The bits stay shared over GF(2^8) and reach the field afterwards
+    fn decompose_selected<F: PrimeField>() {
+        let num_bits = F::MODULUS_BIT_SIZE as usize;
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            let values = values::<F>();
+            let is_result = run_with_shares(
+                num_parties,
+                threshold,
+                &values,
+                move |values, net, state| {
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    let bits = bits::decompose_selected_binary(
+                        &values,
+                        num_bits,
+                        &mut edabits,
+                        net,
+                        state,
+                    )
+                    .unwrap();
+                    assert_eq!(bits.len(), COUNT);
+                    vec![bits::to_field(&bits.concat(), &mut dabits, net, state).unwrap()]
+                },
+            );
+            assert_eq!(is_result, bits_of(&values, num_bits));
+        }
+    }
+
+    #[test]
+    fn shamir_decompose_selected_pallas() {
+        decompose_selected::<Fq>();
+    }
+
+    #[test]
+    fn shamir_decompose_selected_bn254() {
+        decompose_selected::<ark_bn254::Fr>();
+    }
+
+    // Pairs of shared values, and shared against public ones
+    fn less_than<F: PrimeField>() {
+        let num_bits = F::MODULUS_BIT_SIZE as usize;
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2)] {
+            let (mut a, mut b) = (values::<F>(), values::<F>());
+            a.extend(values::<F>());
+            b.extend(a[COUNT..].iter().copied());
+            a.push(-F::one());
+            b.push(-F::from(2u64));
+            let pairs = a.len();
+            let public: [F; 2 * COUNT + 1] = b.clone().try_into().unwrap();
+            let is_result = run_with_shares(
+                num_parties,
+                threshold,
+                &[a.clone(), b.clone()].concat(),
+                move |values, net, state| {
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    let bits = bits::decompose_selected_binary(
+                        &values,
+                        num_bits,
+                        &mut edabits,
+                        net,
+                        state,
+                    )
+                    .unwrap();
+                    let (lhs, rhs) = bits.split_at(pairs);
+                    let public = public
+                        .iter()
+                        .map(|value| bits::public_bits(*value, num_bits))
+                        .collect_vec();
+                    let dealing = state.dealing();
+                    let less = [
+                        binary::less_than(lhs, rhs, net, dealing).unwrap(),
+                        binary::less_than(lhs, &public, net, dealing).unwrap(),
+                        binary::less_than(&public, lhs, net, dealing).unwrap(),
+                        binary::less_than_public(
+                            lhs,
+                            |v, i| public[v][i] != binary::Gf256::default(),
+                            net,
+                            dealing,
+                        )
+                        .unwrap(),
+                        binary::greater_than_public(
+                            lhs,
+                            |v, i| public[v][i] != binary::Gf256::default(),
+                            net,
+                            dealing,
+                        )
+                        .unwrap(),
+                    ];
+                    vec![bits::to_field(&less.concat(), &mut dabits, net, state).unwrap()]
+                },
+            );
+            let less = |x: &[F], y: &[F]| izip!(x, y).map(|(x, y)| x < y).collect_vec();
+            assert_eq!(
+                is_result,
+                [
+                    less(&a, &b),
+                    less(&a, &b),
+                    less(&b, &a),
+                    less(&a, &b),
+                    less(&b, &a)
+                ]
+                .concat()
+            );
+        }
+    }
+
+    #[test]
+    fn shamir_less_than_pallas() {
+        less_than::<Fq>();
+    }
+
+    #[test]
+    fn shamir_less_than_bn254() {
+        less_than::<ark_bn254::Fr>();
+    }
+
+    fn eq_zero<F: PrimeField>() {
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2), (7, 3)] {
+            let mut values = values::<F>();
+            values.extend([F::zero(), F::from(2u64)]);
+            let is_result = run_with_shares(
+                num_parties,
+                threshold,
+                &values,
+                move |values, net, state| {
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    let equal = bits::eq_zero_binary(&values, &mut edabits, net, state).unwrap();
+                    assert_eq!(edabits.shortfall(), values.len());
+                    vec![bits::to_field(&equal, &mut dabits, net, state).unwrap()]
+                },
+            );
+            assert_eq!(is_result, values.iter().map(F::is_zero).collect_vec());
+        }
+    }
+
+    #[test]
+    fn shamir_eq_zero_pallas() {
+        eq_zero::<Fq>();
+    }
+
+    #[test]
+    fn shamir_eq_zero_bn254() {
+        eq_zero::<ark_bn254::Fr>();
+    }
+
+    #[test]
+    fn shamir_eq_zero_bls12_381() {
+        eq_zero::<ark_bls12_381::Fr>();
+    }
+}
+
+mod field_functions {
+    use ark_ff::{Field, PrimeField, UniformRand, Zero};
+    use itertools::Itertools;
+    use mpc_core::protocols::shamir::{self, arithmetic, ShamirPreprocessing, ShamirState};
+    use mpc_net::local::LocalNetwork;
+
+    type Fr = ark_bn254::Fr;
+
+    /// Shares `values` and runs `f` for all parties, which must agree on the result.
+    fn run<O: Send + PartialEq + std::fmt::Debug + 'static>(
+        num_parties: usize,
+        threshold: usize,
+        values: &[Fr],
+        f: impl Fn(Vec<shamir::ShamirPrimeFieldShare<Fr>>, &LocalNetwork, &mut ShamirState<Fr>) -> O
+            + Send
+            + Sync
+            + Copy
+            + 'static,
+    ) -> O {
+        let shares =
+            shamir::share_field_elements(values, threshold, num_parties, &mut rand::thread_rng());
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| {
+                std::thread::spawn(move || {
+                    let mut state = ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                        .unwrap()
+                        .into();
+                    f(shares, &net, &mut state)
+                })
+            })
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    #[test]
+    fn shamir_is_zero() {
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            let values = [Fr::zero(), Fr::from(1), Fr::rand(&mut rand::thread_rng())];
+            let is_zero = run(num_parties, threshold, &values, |values, net, state| {
+                let is_zero = |value| arithmetic::is_zero(value, net, state).unwrap();
+                values.into_iter().map(is_zero).collect_vec()
+            });
+            assert_eq!(is_zero, [true, false, false]);
+        }
+    }
+
+    #[test]
+    fn shamir_sqrt() {
+        let mut rng = rand::thread_rng();
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            let root = Fr::rand(&mut rng);
+            let opened = run(num_parties, threshold, &[root.square()], |v, net, state| {
+                let root = arithmetic::sqrt(v[0], net, state).unwrap();
+                arithmetic::open(root, net, state).unwrap()
+            });
+            assert!(opened == root || opened == -root);
+        }
+    }
+
+    #[test]
+    fn shamir_sqrt_of_a_non_square_fails() {
+        let mut rng = rand::thread_rng();
+        let non_square = std::iter::repeat_with(|| Fr::rand(&mut rng))
+            .find(|value| value.sqrt().is_none())
+            .unwrap();
+        let failed = run(3, 1, &[non_square], |v, net, state| {
+            arithmetic::sqrt(v[0], net, state).is_err()
+        });
+        assert!(failed);
+    }
+
+    #[test]
+    fn shamir_pow_public() {
+        let mut rng = rand::thread_rng();
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            let base = Fr::rand(&mut rng);
+            let exponents = [
+                Fr::zero(),
+                Fr::from(1),
+                Fr::from(2),
+                Fr::from(13),
+                Fr::rand(&mut rng),
+            ];
+            let opened = run(num_parties, threshold, &[base], move |v, net, state| {
+                let pow = |exponent| arithmetic::pow_public(v[0], exponent, net, state).unwrap();
+                let powers = exponents.into_iter().map(pow).collect_vec();
+                arithmetic::open_vec(&powers, net, state).unwrap()
+            });
+            let should = exponents.map(|exponent| base.pow(exponent.into_bigint()));
+            assert_eq!(opened, should);
+        }
     }
 }
 
@@ -2079,5 +2371,303 @@ mod sort {
     fn shamir_sort_small_position_field() {
         sort_inner::<Position>(3, 1, 10);
         sort_inner::<Position>(5, 2, 6);
+    }
+}
+
+mod division {
+    use ark_ff::PrimeField;
+    use itertools::Itertools;
+    use mpc_core::protocols::shamir::{
+        self, arithmetic,
+        bits::{DaBits, EdaBits},
+        division::{self, Dividend, WideState},
+        ShamirPreprocessing, ShamirState,
+    };
+    use mpc_net::local::LocalNetwork;
+    use num_bigint::BigUint;
+
+    /// Divides shared values by the public divisor and returns the opened quotients and
+    /// remainders, and the numbers of edaBits and daBits which that took.
+    fn div_rem<F: PrimeField>(
+        num_parties: usize,
+        threshold: usize,
+        values: &[F],
+        divisor: F,
+    ) -> (Vec<F>, Vec<F>, usize, usize) {
+        let shares =
+            shamir::share_field_elements(values, threshold, num_parties, &mut rand::thread_rng());
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| {
+                std::thread::spawn(move || {
+                    let mut state: ShamirState<F> =
+                        ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                            .unwrap()
+                            .into();
+                    let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                    let (quotients, remainders) = division::div_rem_public(
+                        &shares,
+                        divisor,
+                        &mut edabits,
+                        &mut dabits,
+                        &net,
+                        &mut state,
+                    )
+                    .unwrap();
+                    (
+                        arithmetic::open_vec(&quotients, &net, &mut state).unwrap(),
+                        arithmetic::open_vec(&remainders, &net, &mut state).unwrap(),
+                        edabits.shortfall(),
+                        dabits.shortfall(),
+                    )
+                })
+            })
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    fn check<F: PrimeField>(divisor: F, expect_edabits: Option<bool>) {
+        let mut rng = rand::thread_rng();
+        let d: BigUint = divisor.into();
+        // Random values, the ends of the range, and those around multiples of the divisor
+        let mut values = (0..4).map(|_| F::rand(&mut rng)).collect_vec();
+        values.extend([F::from(0u64), F::from(1u64), -F::from(1u64), -F::from(2u64)]);
+        let multiple = F::from(Into::<BigUint>::into(F::rand(&mut rng)) / &d * &d);
+        values.extend([divisor, divisor - F::from(1u64), divisor + F::from(1u64)]);
+        values.extend([multiple, multiple - F::from(1u64), multiple + F::from(1u64)]);
+        let split = |f: fn(BigUint, &BigUint) -> BigUint| {
+            let apply = |value: &F| F::from(f((*value).into(), &d));
+            values.iter().map(apply).collect_vec()
+        };
+        let (quotients, remainders) = (split(|v, d| v / d), split(|v, d| v % d));
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2), (7, 3)] {
+            let (is_quotients, is_remainders, edabits, dabits) =
+                div_rem(num_parties, threshold, &values, divisor);
+            assert_eq!(is_quotients, quotients, "{num_parties} parties, by {d}");
+            assert_eq!(is_remainders, remainders, "{num_parties} parties, by {d}");
+            assert!(dabits <= values.len() * (2 * (threshold + 1).ilog2() as usize + 3));
+            if let Some(expected) = expect_edabits {
+                assert_eq!(edabits > 0, expected, "{num_parties} parties, by {d}");
+            }
+        }
+    }
+
+    fn small_divisors<F: PrimeField>() {
+        let mut rng = rand::thread_rng();
+        for divisor in [1u64, 2, 3, 10, 1 << 16, u64::MAX, rand::random()] {
+            check(F::from(divisor.max(1)), Some(false));
+        }
+        let wide = F::from(Into::<BigUint>::into(F::rand(&mut rng)) >> (F::MODULUS_BIT_SIZE - 120));
+        check(wide + F::from(1u64), Some(false));
+        check(F::from(2u64).pow([128]), Some(false));
+    }
+
+    #[test]
+    fn shamir_div_rem_public_small_bn254() {
+        small_divisors::<ark_bn254::Fr>();
+    }
+
+    #[test]
+    fn shamir_div_rem_public_small_pallas() {
+        small_divisors::<ark_pallas::Fq>();
+    }
+
+    #[test]
+    fn shamir_div_rem_public_small_bls12_381() {
+        small_divisors::<ark_bls12_381::Fr>();
+    }
+
+    // Too wide for the mask of a bounded decomposition: an edaBit per value
+    fn wide_divisors<F: PrimeField>() {
+        let mut rng = rand::thread_rng();
+        for shift in [8, 20, 60] {
+            let divisor = F::from(Into::<BigUint>::into(F::rand(&mut rng)) >> shift);
+            check(divisor + F::from(1u64), Some(true));
+        }
+        check(F::from(2u64).pow([200]), Some(true));
+    }
+
+    #[test]
+    fn shamir_div_rem_public_wide_bn254() {
+        wide_divisors::<ark_bn254::Fr>();
+    }
+
+    #[test]
+    fn shamir_div_rem_public_wide_pallas() {
+        wide_divisors::<ark_pallas::Fq>();
+    }
+
+    // Around the divisors from which on the quotient is counted on the bits of the value
+    fn huge_divisors<F: PrimeField>() {
+        let mut rng = rand::thread_rng();
+        let modulus: BigUint = F::MODULUS.into();
+        check(-F::from(1u64), Some(true));
+        check(-F::from(2u64), Some(true));
+        check(F::from(&modulus / 2u8), Some(true));
+        check(F::from(&modulus / 2u8 + 1u8), Some(true));
+        for parts in [3u8, 4, 5, 6, 7, 8, 9, 10, 11] {
+            check(F::from(&modulus / parts), Some(true));
+            check(F::from(&modulus / parts + 1u8), Some(true));
+        }
+        for _ in 0..4 {
+            let divisor =
+                F::from(Into::<BigUint>::into(F::rand(&mut rng)) >> (rand::random::<u8>() % 5));
+            check(divisor + F::from(1u64), Some(true));
+        }
+    }
+
+    #[test]
+    fn shamir_div_rem_public_huge_bn254() {
+        huge_divisors::<ark_bn254::Fr>();
+    }
+
+    #[test]
+    fn shamir_div_rem_public_huge_pallas() {
+        huge_divisors::<ark_pallas::Fq>();
+    }
+
+    #[test]
+    fn shamir_div_rem_public_by_zero_fails() {
+        type F = ark_bn254::Fr;
+        let handles = LocalNetwork::new(3).into_iter().map(|net| {
+            std::thread::spawn(move || {
+                let mut state: ShamirState<F> =
+                    ShamirPreprocessing::new(3, 1, 0, &net).unwrap().into();
+                let (mut edabits, mut dabits) = (EdaBits::default(), DaBits::default());
+                let values = [Default::default()];
+                let zero = F::from(0u64);
+                division::div_rem_public(&values, zero, &mut edabits, &mut dabits, &net, &mut state)
+                    .is_err()
+            })
+        });
+        assert!(handles.collect_vec().into_iter().all(|h| h.join().unwrap()));
+    }
+
+    /// Divides by shared divisors and returns the opened quotients.
+    fn div_shared<F: PrimeField>(
+        num_parties: usize,
+        threshold: usize,
+        dividends: &[F],
+        divisors: &[F],
+        public_dividends: bool,
+    ) -> Vec<F> {
+        let mut rng = rand::thread_rng();
+        let count = dividends.len();
+        let values = [dividends, divisors].concat();
+        let shares = shamir::share_field_elements(&values, threshold, num_parties, &mut rng);
+        let public = dividends.to_vec();
+        let handles = LocalNetwork::new(num_parties)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, shares)| {
+                let public = public.clone();
+                std::thread::spawn(move || {
+                    let mut state: ShamirState<F> =
+                        ShamirPreprocessing::new(num_parties, threshold, 0, &net)
+                            .unwrap()
+                            .into();
+                    let mut wide = WideState::new(num_parties, threshold, &net).unwrap();
+                    let mut edabits = EdaBits::default();
+                    let (dividends, divisors) = shares.split_at(count);
+                    let dividends = match public_dividends {
+                        true => Dividend::Public(&public),
+                        false => Dividend::Shared(dividends),
+                    };
+                    let quotients = division::div_shared(
+                        dividends,
+                        divisors,
+                        &mut edabits,
+                        &mut wide,
+                        &net,
+                        &mut state,
+                    )
+                    .unwrap();
+                    arithmetic::open_vec(&quotients, &net, &mut state).unwrap()
+                })
+            })
+            .collect_vec();
+        let mut results = handles.into_iter().map(|h| h.join().unwrap());
+        let result = results.next().unwrap();
+        assert!(results.all(|r| r == result));
+        result
+    }
+
+    /// Divisors of every size, each with dividends at the ends of the range and around
+    /// its multiples.
+    fn shared_divisors<F: PrimeField>(public_dividends: bool) {
+        let mut rng = rand::thread_rng();
+        let width = F::MODULUS_BIT_SIZE;
+        let one = F::from(1u64);
+        let random = |rng: &mut rand::rngs::ThreadRng| Into::<BigUint>::into(F::rand(rng));
+        let mut divisors = vec![one, F::from(2u64), F::from(3u64), -one, -F::from(2u64)];
+        divisors.push(F::from(Into::<BigUint>::into(-one) / 2u8));
+        divisors.push(F::from(Into::<BigUint>::into(-one) / 2u8 + 1u8));
+        for bits in [2, 7, 31, 64, 65, 127, 128, 200, width - 2, width - 1, width] {
+            divisors.push(F::from((random(&mut rng) >> (width - bits)) + 1u8));
+            divisors.push(F::from(2u64).pow([bits as u64 - 1]));
+        }
+        let (mut dividends, mut by) = (vec![], vec![]);
+        for divisor in divisors {
+            let d: BigUint = divisor.into();
+            let multiple = F::from(random(&mut rng) / &d * &d);
+            let of_divisor = [
+                F::rand(&mut rng),
+                F::from(random(&mut rng) >> (rand::random::<u32>() % width)),
+                F::from(0u64),
+                one,
+                -one,
+                divisor,
+                divisor - one,
+                divisor + one,
+                multiple,
+                multiple - one,
+                multiple + one,
+            ];
+            by.extend(std::iter::repeat_n(divisor, of_divisor.len()));
+            dividends.extend(of_divisor);
+        }
+        let quotient =
+            |(a, d): (&F, &F)| F::from(Into::<BigUint>::into(*a) / Into::<BigUint>::into(*d));
+        let should = dividends.iter().zip(&by).map(quotient).collect_vec();
+        for (num_parties, threshold) in [(3, 1), (4, 1), (5, 2), (7, 3)] {
+            let is = div_shared(num_parties, threshold, &dividends, &by, public_dividends);
+            for (i, (is, should)) in is.iter().zip(&should).enumerate() {
+                let (a, d) = (dividends[i], by[i]);
+                assert_eq!(is, should, "{num_parties} parties: {a} by {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_div_shared_bn254() {
+        shared_divisors::<ark_bn254::Fr>(false);
+    }
+
+    #[test]
+    fn shamir_div_shared_public_dividend_bn254() {
+        shared_divisors::<ark_bn254::Fr>(true);
+    }
+
+    #[test]
+    fn shamir_div_shared_pallas() {
+        shared_divisors::<ark_pallas::Fq>(false);
+    }
+
+    #[test]
+    fn shamir_div_shared_bls12_381() {
+        shared_divisors::<ark_bls12_381::Fr>(false);
+    }
+
+    // The quotient by zero is unspecified, but the protocol goes through
+    #[test]
+    fn shamir_div_shared_by_zero_terminates() {
+        type F = ark_bn254::Fr;
+        let dividends = [F::from(0u64), F::from(5u64), -F::from(1u64)];
+        let quotients = div_shared(3, 1, &dividends, &[F::from(0u64); 3], false);
+        assert_eq!(quotients.len(), 3);
     }
 }

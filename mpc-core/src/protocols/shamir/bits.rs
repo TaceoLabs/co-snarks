@@ -270,22 +270,22 @@ pub fn bounded_fits<F: PrimeField>(num_bits: usize, threshold: usize) -> bool {
     mask_width + (threshold + 1).ilog2() as usize + 2 < F::MODULUS_BIT_SIZE as usize - 1
 }
 
-/// The bits of values below `2^num_bits`, least significant first and shared over
-/// GF(2^8); see [`decompose_bounded`].
-pub fn decompose_bounded_binary<F: PrimeField, N: Network>(
+/// Opens values below `2^num_bits` under the mask of a bounded decomposition: the opened
+/// `c = x + R`, and the bits of `R mod 2^num_bits` over GF(2^8), for the sum `R` of one
+/// random number below `2^(num_bits + STATISTICAL)` from each of the parties `0..=t`. The
+/// numbers and their low bits are dealt in one round.
+#[expect(clippy::type_complexity)]
+fn open_bounded<F: PrimeField, N: Network>(
     values: &[ShamirShare<F>],
     num_bits: usize,
     net: &N,
     state: &mut ShamirState<F>,
-) -> eyre::Result<Vec<Vec<Gf256>>> {
+) -> eyre::Result<(Vec<F::BigInt>, Vec<Vec<Gf256>>)> {
     eyre::ensure!(
-        bounded_fits::<F>(num_bits, state.threshold),
+        num_bits > 0 && bounded_fits::<F>(num_bits, state.threshold),
         "decompose_bounded: the field is too small for masks of {num_bits} bits"
     );
     let count = values.len();
-    if count == 0 || num_bits == 0 {
-        return Ok(vec![vec![]; count]);
-    }
     let dealers: Vec<usize> = (0..=state.threshold).collect();
     // The number below 2^(num_bits + STATISTICAL) of each dealer, as a field element, and
     // its low bits.
@@ -307,10 +307,13 @@ pub fn decompose_bounded_binary<F: PrimeField, N: Network>(
         (values, low)
     });
     let (own_values, own_low) = own.unzip();
-    let masks = dealing::deal_sum(&dealers, own_values.as_deref(), count, net, state)?;
-    let dealt = state
-        .dealing()
-        .deal(&dealers, own_low.as_deref(), count * num_bits, net)?;
+    // Both dealings leave in the same round, and are received in the order they were sent.
+    let dealing = state.dealing();
+    let sent_values = dealing.deal_send(&dealers, own_values.as_deref(), count, net)?;
+    let sent_low = dealing.deal_send(&dealers, own_low.as_deref(), count * num_bits, net)?;
+    let masks = dealing.deal_receive(&dealers, sent_values, net)?;
+    let dealt = dealing.deal_receive(&dealers, sent_low, net)?;
+    let masks = ShamirShare::convert_vec_rev(dealing::sum_columns(&masks, count));
     let masked: Vec<ShamirShare<F>> = values.iter().zip(&masks).map(|(x, r)| *x + *r).collect();
     let opened = arithmetic::open_vec(&masked, net, state)?;
 
@@ -320,8 +323,27 @@ pub fn decompose_bounded_binary<F: PrimeField, N: Network>(
     };
     let summands = dealt.iter().map(numbers).collect();
     let low = binary::sum(summands, num_bits, net, state.dealing())?;
+    Ok((opened.iter().map(|c| c.into_bigint()).collect(), low))
+}
+
+/// The bits of values below `2^num_bits`, least significant first and shared over
+/// GF(2^8); see [`decompose_bounded`].
+pub fn decompose_bounded_binary<F: PrimeField, N: Network>(
+    values: &[ShamirShare<F>],
+    num_bits: usize,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<Vec<Gf256>>> {
+    eyre::ensure!(
+        bounded_fits::<F>(num_bits, state.threshold),
+        "decompose_bounded: the field is too small for masks of {num_bits} bits"
+    );
+    let count = values.len();
+    if count == 0 || num_bits == 0 {
+        return Ok(vec![vec![]; count]);
+    }
+    let (operands, low) = open_bounded(values, num_bits, net, state)?;
     // The low bits of c - R are those of x.
-    let operands: Vec<F::BigInt> = opened.iter().map(|c| c.into_bigint()).collect();
     let operand = |v: usize, i: usize| operands[v].get_bit(i);
     let (differences, _) =
         binary::subtract_from_public(operand, &low, num_bits, net, state.dealing())?;
@@ -414,6 +436,70 @@ pub fn lt_and_eq_bounded<F: PrimeField, N: Network>(
     let mut less = to_field(&[less, equal].concat(), dabits, net, state)?;
     let equal = less.split_off(a.len());
     Ok((less, equal))
+}
+
+/// Shares of the bits `a[i] < b[i]` for values which the caller guarantees to be below
+/// `2^num_bits`; for other values the result is wrong and the opening may leak.
+///
+/// [`lt_and_eq_bounded`] without the equality: `a - b + 2^num_bits` is opened under the
+/// mask of a bounded decomposition of `num_bits + 1` bits, and only its top bit is
+/// computed, which is set unless `a < b`. That bit of `c - R` is those of `c` and `R` and
+/// the borrow out of the bits below, one [`binary::carry_out`]: no difference bits, no
+/// AND over them, and one daBit per pair.
+pub fn lt_bounded<F: PrimeField, N: Network>(
+    a: &[ShamirShare<F>],
+    b: &[ShamirShare<F>],
+    num_bits: usize,
+    dabits: &mut DaBits<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<ShamirShare<F>>> {
+    let less = lt_bounded_binary(a, b, num_bits, net, state)?;
+    to_field(&less, dabits, net, state)
+}
+
+/// [`lt_bounded`] with the bits left shared over GF(2^8): no daBits.
+///
+/// The same precondition holds, and nothing here checks it: both `a[i]` and `b[i]` must
+/// be in `[0, 2^num_bits)` as integers, so that `a[i] - b[i] + 2^num_bits` is a number of
+/// `num_bits + 1` bits, which the mask of the opening hides statistically. The caller
+/// has to derive that range from its own protocol; the result of this comparison cannot
+/// establish it afterwards.
+pub fn lt_bounded_binary<F: PrimeField, N: Network>(
+    a: &[ShamirShare<F>],
+    b: &[ShamirShare<F>],
+    num_bits: usize,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<Gf256>> {
+    eyre::ensure!(
+        a.len() == b.len(),
+        "lt_bounded: length mismatch ({} != {})",
+        a.len(),
+        b.len()
+    );
+    if a.is_empty() {
+        return Ok(vec![]);
+    }
+    let shift = F::from(2u64).pow([num_bits as u64]);
+    let shifted: Vec<_> = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| arithmetic::add_public(*a - *b, shift))
+        .collect();
+    let (operands, mask) = open_bounded(&shifted, num_bits + 1, net, state)?;
+    let below: Vec<Vec<Gf256>> = mask.iter().map(|bits| bits[..num_bits].to_vec()).collect();
+    let operand = |v: usize, i: usize| operands[v].get_bit(i);
+    let borrows = binary::greater_than_public(&below, operand, net, state.dealing())?;
+    // Less unless the top bit of the difference is set.
+    Ok(borrows
+        .iter()
+        .enumerate()
+        .map(|(v, borrow)| {
+            let top = Gf256::promote(operands[v].get_bit(num_bits)) + mask[v][num_bits] + *borrow;
+            top + Gf256::ONE
+        })
+        .collect())
 }
 
 /// The bits of a block of the borrow circuit that is resolved without interaction.
@@ -701,6 +787,25 @@ impl Selection {
         let slot = |p: usize| p / self.per_value * self.num_bits + p % self.num_bits;
         binary::open_sums_of_products(&self.select, &self.bits, slot, masks, net, state)
     }
+
+    /// The selected bits, still shared over GF(2^8): `num_bits` per value, least
+    /// significant first. One degree reduction per bit, in one round: the products of the
+    /// candidates are summed locally, as shares of degree `2t`.
+    pub fn select<N: Network>(
+        self,
+        net: &N,
+        state: &mut dealing::Dealing,
+    ) -> eyre::Result<Vec<Vec<Gf256>>> {
+        if self.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut sums = vec![Gf256::ZERO; self.len()];
+        for (p, (select, bit)) in self.select.iter().zip(&self.bits).enumerate() {
+            sums[p / self.per_value * self.num_bits + p % self.num_bits] += *select * *bit;
+        }
+        let bits = binary::degree_reduce(&sums, net, state)?;
+        Ok(bits.chunks(self.num_bits).map(<[_]>::to_vec).collect())
+    }
 }
 
 /// What a decomposition opens under its masks.
@@ -713,6 +818,36 @@ enum Input<'a, F: PrimeField> {
         &'a [ShamirShare<F>],
         &'a [ShamirShare<F>],
     ),
+}
+
+/// The integers `c + k p` for every opened `c` and `k` in `0..candidates`, one after the
+/// other, in `limbs` limbs.
+fn candidate_numbers<F: PrimeField>(
+    opened: &[F],
+    candidates: usize,
+    limbs: usize,
+) -> Vec<Vec<u64>> {
+    let modulus = F::MODULUS;
+    let add_modulus = |number: &mut Vec<u64>| {
+        let mut carry = 0u128;
+        for (i, limb) in number.iter_mut().enumerate() {
+            let sum = *limb as u128 + *modulus.as_ref().get(i).unwrap_or(&0) as u128 + carry;
+            (*limb, carry) = (sum as u64, sum >> 64);
+        }
+        assert_eq!(carry, 0, "the candidates fit their limbs");
+    };
+    let mut numbers = Vec::with_capacity(opened.len() * candidates);
+    for c in opened {
+        let mut number = c.into_bigint().as_ref().to_vec();
+        number.resize(limbs, 0);
+        for k in 0..candidates {
+            if k > 0 {
+                add_modulus(&mut number);
+            }
+            numbers.push(number.clone());
+        }
+    }
+    numbers
 }
 
 fn decompose_binary_of<F: PrimeField, N: Network>(
@@ -755,26 +890,7 @@ fn decompose_binary_of<F: PrimeField, N: Network>(
     let candidates = t + 2;
     let width = modulus_bits + candidates.next_power_of_two().ilog2() as usize;
     let limbs = width / 64 + 1;
-    let modulus = F::MODULUS;
-    let add_modulus = |number: &mut Vec<u64>| {
-        let mut carry = 0u128;
-        for (i, limb) in number.iter_mut().enumerate() {
-            let sum = *limb as u128 + *modulus.as_ref().get(i).unwrap_or(&0) as u128 + carry;
-            (*limb, carry) = (sum as u64, sum >> 64);
-        }
-        assert_eq!(carry, 0, "the candidates fit their limbs");
-    };
-    let mut operands: Vec<Vec<u64>> = Vec::with_capacity(count * candidates);
-    for c in &opened {
-        let mut number = c.into_bigint().as_ref().to_vec();
-        number.resize(limbs, 0);
-        for k in 0..candidates {
-            if k > 0 {
-                add_modulus(&mut number);
-            }
-            operands.push(number.clone());
-        }
-    }
+    let operands = candidate_numbers(&opened, candidates, limbs);
     let operand = |chain: usize, i: usize| (operands[chain][i / 64] >> (i % 64)) & 1 == 1;
     // R has fewer bits than the candidates. The borrow circuit runs over its bits only;
     // above them a borrow passes on where the bit of the candidate is 0 and ends where it
@@ -934,4 +1050,74 @@ pub fn decompose_products<F: PrimeField, N: Network>(
 ) -> eyre::Result<Vec<Vec<ShamirShare<F>>>> {
     let selection = decompose_products_binary(a, b, c, num_bits, edabits, net, state)?;
     select_to_field(selection, c.len(), dabits, net, state)
+}
+
+/// The `num_bits` low bits of a public value as public shares over GF(2^8), least
+/// significant first.
+pub fn public_bits<F: PrimeField>(value: F, num_bits: usize) -> Vec<Gf256> {
+    let value = value.into_bigint();
+    (0..num_bits)
+        .map(|i| Gf256::promote(value.get_bit(i)))
+        .collect()
+}
+
+/// [`decompose`] with the bits left shared over GF(2^8), for circuits on them: an edaBit
+/// per value, and one degree reduction per bit more than [`decompose_binary`].
+pub fn decompose_selected_binary<F: PrimeField, N: Network>(
+    values: &[ShamirShare<F>],
+    num_bits: usize,
+    edabits: &mut EdaBits<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<Vec<Gf256>>> {
+    if num_bits == 0 {
+        return Ok(vec![vec![]; values.len()]);
+    }
+    let selection = decompose_binary(values, num_bits, edabits, net, state)?;
+    selection.select(net, state.dealing())
+}
+
+/// The bits `x == 0` for every value of a field of any modulus, shared over GF(2^8).
+///
+/// With an edaBit `r` per value, `c = x + r mod p` is opened, which hides `x` perfectly.
+/// `R`, the integer whose bits are shared, is below `(t + 1) p`, so `x` is zero if and
+/// only if `R = c + k p` for one `k` in `0..=t`: an AND over the bits per candidate, of
+/// which at most one holds. No borrow circuit, so fewer rounds than a decomposition.
+///
+/// Consumes an edaBit per value.
+pub fn eq_zero_binary<F: PrimeField, N: Network>(
+    values: &[ShamirShare<F>],
+    edabits: &mut EdaBits<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<Vec<Gf256>> {
+    let count = values.len();
+    if count == 0 {
+        return Ok(vec![]);
+    }
+    let masks = edabits.take(count, net, state)?;
+    let masked: Vec<ShamirShare<F>> = values
+        .iter()
+        .zip(&masks.values)
+        .map(|(x, r)| *x + *r)
+        .collect();
+    let opened = arithmetic::open_vec(&masked, net, state)?;
+
+    let candidates = state.threshold + 1;
+    let width = masks.bits[0].len();
+    let numbers = candidate_numbers(&opened, candidates, width / 64 + 1);
+    let rows = numbers
+        .iter()
+        .enumerate()
+        .map(|(at, number)| {
+            let bit = |i: usize| Gf256::promote((number[i / 64] >> (i % 64)) & 1 == 1);
+            let mask = &masks.bits[at / candidates];
+            (0..width).map(|i| mask[i] + bit(i) + Gf256::ONE).collect()
+        })
+        .collect();
+    let equal = all(rows, net, state.dealing())?;
+    Ok(equal
+        .chunks(candidates)
+        .map(|of_value| of_value.iter().fold(Gf256::ZERO, |acc, bit| acc + *bit))
+        .collect())
 }

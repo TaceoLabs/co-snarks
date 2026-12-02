@@ -168,44 +168,43 @@ mod tests {
 }
 
 /// Shifts a public value `F` by a share to the left.
+///
+/// Only the 8 low bits `b_i` of the shift are used: the result is
+/// `public * 2^(shared mod 256)`, the product of the `2^(2^i * b_i) = 1 + b_i * (2^(2^i) - 1)`.
 pub fn shift_l_public_by_shared<F: FieldUint, N: Network>(
     public: F,
     shared: &BinaryShare<F>,
     net: &N,
     state: &mut Rep3State,
 ) -> eyre::Result<ArithmeticShare<F>> {
-    // This case is equivalent to a*2^b
-    // Strategy: limit size of b to k bits
-    // bit-decompose b into bits b_i
-    let mut individual_bit_shares = Vec::with_capacity(8);
-    for i in 0..8 {
-        let bit = Rep3UintShare::new(
-            (shared.a >> i) & F::Uint::one(),
-            (shared.b >> i) & F::Uint::one(),
-        );
-        individual_bit_shares.push(conversion::b2a_selector(&bit, net, state)?);
-    }
-    // v_i = 2^2^i * <b_i> + 1 - <b_i>
-    let mut vs: Vec<_> = individual_bit_shares
+    const SHIFT_BITS: usize = 8;
+    let bits = (0..SHIFT_BITS)
+        .map(|i| {
+            Rep3UintShare::new(
+                (shared.a >> i) & F::Uint::one(),
+                (shared.b >> i) & F::Uint::one(),
+            )
+        })
+        .collect_vec();
+    let mut factors = conversion::bit_inject_many(&bits, net, state)?
         .into_iter()
         .enumerate()
-        .map(|(i, b_i)| {
-            let two = F::from(2u64);
-            // i is 8 at most there `as u32` is ok
-            let two_to_two_to_i = two.pow([2u64.pow(i as u32)]);
-            let v = arithmetic::mul_public(b_i, two_to_two_to_i);
-            let v = arithmetic::add_public(v, F::one(), state.id);
-            arithmetic::sub(v, b_i)
+        .map(|(i, bit)| {
+            let power = F::from(2u64).pow([1u64 << i]);
+            let scaled = arithmetic::mul_public(bit, power - F::one());
+            arithmetic::add_public(scaled, F::one(), state.id)
         })
-        .collect();
+        .collect_vec();
 
-    // v = \prod v_i
-    // TODO: This should be done in a multiplication tree
-    let mut v = vs.pop().unwrap();
-    for v_i in vs {
-        v = arithmetic::mul(v, v_i, net, state)?;
+    // The product in a tree: 7 multiplications in 3 rounds
+    while factors.len() > 1 {
+        let (lhs, rhs) = factors.split_at(factors.len() / 2);
+        let (rhs, rest) = rhs.split_at(lhs.len());
+        let mut products = arithmetic::mul_vec(lhs, rhs, net, state)?;
+        products.extend_from_slice(rest);
+        factors = products;
     }
-    Ok(arithmetic::mul_public(v, public))
+    Ok(arithmetic::mul_public(factors[0], public))
 }
 
 /// Performs the opening of a shared value and returns the equivalent public value.

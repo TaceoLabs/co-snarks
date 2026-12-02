@@ -2,7 +2,7 @@
 //!
 //! This module contains operations with arithmetic shares
 
-use ark_ff::PrimeField;
+use ark_ff::{BigInteger, PrimeField};
 use itertools::izip;
 use mpc_net::Network;
 use rayon::prelude::*;
@@ -168,6 +168,84 @@ pub fn inv_vec<F: PrimeField, N: Network>(
     // One inversion for all elements; none of the y is zero
     ark_ff::batch_inversion(&mut y);
     Ok(izip!(r, y).map(|(r, y)| r * y).collect())
+}
+
+/// Outputs whether a shared value is zero (true) or not (false).
+///
+/// Opens the product with a random value, which is zero if the value is and uniform
+/// otherwise, except if the random value is zero. A nonzero value is therefore reported
+/// as zero with probability `1/p`, so the field must have more than 128 bits, which is
+/// checked at compile time.
+pub fn is_zero<F: PrimeField, N: Network>(
+    a: ShamirShare<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<bool> {
+    const { assert!(F::MODULUS_BIT_SIZE > 128) };
+    let r = state.rand(net)?;
+    Ok(mul_open(a, r, net, state)?.is_zero())
+}
+
+/// Computes a square root of a shared value: either of the two, the caller picks the
+/// sign. Fails if the value is not a square.
+///
+/// Reveals whether the value is zero and whether it is a square.
+pub fn sqrt<F: PrimeField, N: Network>(
+    a: ShamirShare<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<ShamirShare<F>> {
+    let r = state.rand(net)?;
+    let r_inv = state.rand(net)?;
+    let rr = mul(r, r, net, state)?;
+    // r^2 * a, of which the root is taken in public, and r * r_inv to invert r
+    let opened = mul_open_vec(&[rr, r], &[a, r_inv], net, state)?;
+    let Some(root) = opened[0].sqrt() else {
+        eyre::bail!("During execution of square root in MPC: cannot compute square root");
+    };
+    let Some(inverse) = opened[1].inverse() else {
+        eyre::bail!("During execution of square root in MPC: cannot compute inverse of zero");
+    };
+    Ok(r_inv * (inverse * root))
+}
+
+/// Performs a pow operation using a shared value as base and a public value as exponent.
+pub fn pow_public<F: PrimeField, N: Network>(
+    shared: ShamirShare<F>,
+    public: F,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<ShamirShare<F>> {
+    let exponent = public.into_bigint();
+    // Least significant bit first. The squaring of the running power and the
+    // multiplication into the result are independent, so both go into the
+    // same round: `n - 1` squarings and `k - 1` multiplications in at most
+    // `n` rounds, for an `n`-bit exponent with `k` set bits.
+    let num_bits = exponent.num_bits() as usize;
+    let mut res = None;
+    let mut power = shared;
+    for bit in 0..num_bits {
+        let is_set = exponent.get_bit(bit);
+        // The power of the top bit is the last one needed
+        let square = bit + 1 < num_bits;
+        match res {
+            Some(acc) if is_set && square => {
+                let muls = mul_vec(&[acc, power], &[power, power], net, state)?;
+                res = Some(muls[0]);
+                power = muls[1];
+            }
+            Some(acc) if is_set => res = Some(mul(acc, power, net, state)?),
+            _ => {
+                if is_set {
+                    res = Some(power);
+                }
+                if square {
+                    power = mul(power, power, net, state)?;
+                }
+            }
+        }
+    }
+    Ok(res.unwrap_or_else(|| promote_to_trivial_share(F::one())))
 }
 
 /// Performs negation of a share

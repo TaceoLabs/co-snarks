@@ -19,6 +19,7 @@ pub mod arithmetic;
 pub mod binary;
 pub mod bits;
 pub mod dealing;
+pub mod division;
 pub mod network;
 pub mod pointshare;
 pub mod poly;

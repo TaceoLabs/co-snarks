@@ -453,6 +453,32 @@ mod field_share {
     }
 
     #[test]
+    fn rep3_is_zero() {
+        let mut rng = thread_rng();
+        let values = [
+            ark_bn254::Fr::zero(),
+            ark_bn254::Fr::one(),
+            ark_bn254::Fr::rand(&mut rng),
+        ];
+        for (value, should_result) in izip!(values, [true, false, false]) {
+            let nets = LocalNetwork::new_3_parties();
+            let x_shares = rep3::share_field_element(value, &mut rng);
+            let (tx1, rx1) = mpsc::channel();
+            let (tx2, rx2) = mpsc::channel();
+            let (tx3, rx3) = mpsc::channel();
+            for (net, tx, x) in izip!(nets, [tx1, tx2, tx3], x_shares) {
+                std::thread::spawn(move || {
+                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                    tx.send(arithmetic::is_zero(x, &net, &mut state).unwrap())
+                });
+            }
+            for rx in [rx1, rx2, rx3] {
+                assert_eq!(rx.recv().unwrap(), should_result);
+            }
+        }
+    }
+
+    #[test]
     fn rep3_inv_vec() {
         const LEN: usize = 10;
         let nets = LocalNetwork::new_3_parties();

@@ -199,7 +199,7 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 }
                 Ok(arithmetic::pow_public(a, b, self.net, &mut self.state)?.into())
             }
-            _ => todo!("pow with shared exponent not implemented"),
+            _ => bail!("pow with a shared exponent is not implemented for Rep3"),
         }
     }
 
@@ -376,7 +376,7 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 if a == F::zero() {
                     return Ok(Rep3VmType::Public(F::zero()));
                 }
-                todo!("Shared shift_right (public by shared) not implemented");
+                bail!("shift_r of a public value by a shared one is not implemented for Rep3")
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
                 let bits = conversion::a2b_selector(a, self.net, &mut self.state)?;
@@ -387,7 +387,7 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 )?;
                 Ok(result.into())
             }
-            (_, _) => todo!("Shared shift_right not implemented"),
+            (_, _) => bail!("shift_r by a shared value is not implemented for Rep3"),
         }
     }
 
@@ -405,9 +405,14 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 }
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
+                // As the plain VM, an error for a shift which does not fit a usize: circom
+                // shifts to the right for a shift above p / 2, which pow_2_public does not
+                to_usize!(b);
                 Ok(arithmetic::pow_2_public(a, b).into())
             }
-            (_, _) => todo!("Shared shift_right not implemented"),
+            (_, _) => {
+                bail!("shift_l of a shared value by a shared one is not implemented for Rep3")
+            }
         }
     }
 
@@ -611,9 +616,23 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
         a: Vec<Self::VmType>,
         b: Vec<Self::VmType>,
     ) -> eyre::Result<(Vec<Self::VmType>, Self::VmType)> {
-        assert!(a.len() == b.len());
+        let public = |values: &[Self::VmType]| -> Option<Vec<F>> {
+            let public = |value: &Self::VmType| match value {
+                Rep3VmType::Public(value) => Some(*value),
+                Rep3VmType::Arithmetic(_) => None,
+            };
+            values.iter().map(public).collect()
+        };
+        if let (Some(a), Some(b)) = (public(&a), public(&b)) {
+            let (bits, carry) = self.plain.addbits(a, b)?;
+            return Ok((bits.into_iter().map(Into::into).collect(), carry.into()));
+        }
+        eyre::ensure!(a.len() == b.len(), "addbits: the numbers differ in length");
         let bitlen = a.len();
-        assert!(bitlen < F::MODULUS_BIT_SIZE as usize - 1);
+        eyre::ensure!(
+            bitlen < F::MODULUS_BIT_SIZE as usize - 1,
+            "addbits: the sum of two numbers of {bitlen} bits does not fit the field"
+        );
         let a = a.into_iter().map(|x| match x {
             Rep3VmType::Public(x) => promote_to_trivial_share(self.id, x),
             Rep3VmType::Arithmetic(x) => x,
