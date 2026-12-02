@@ -1564,10 +1564,9 @@ mod bits {
     }
 }
 
-// The full decomposition needs a modulus just above a power of two, as the Pasta fields
-// have; BN254 and BLS12-381 do not
+// The full decomposition works for every prime field: the mask is uniform in the field.
 mod decompose {
-    use ark_ff::{BigInteger, One, PrimeField, UniformRand, Zero};
+    use ark_ff::{BigInteger, PrimeField};
     use itertools::{izip, Itertools};
     use mpc_core::protocols::shamir::{
         self, arithmetic,
@@ -1581,15 +1580,15 @@ mod decompose {
 
     /// Shares `values` among the parties and runs `f` for all of them with their shares.
     /// Returns the opened bits, which must be the same for all.
-    fn run_with_shares(
+    fn run_with_shares<F: PrimeField>(
         num_parties: usize,
         threshold: usize,
-        values: &[Fq],
+        values: &[F],
         f: impl Fn(
-                Vec<ShamirPrimeFieldShare<Fq>>,
+                Vec<ShamirPrimeFieldShare<F>>,
                 &LocalNetwork,
-                &mut ShamirState<Fq>,
-            ) -> Vec<Vec<ShamirPrimeFieldShare<Fq>>>
+                &mut ShamirState<F>,
+            ) -> Vec<Vec<ShamirPrimeFieldShare<F>>>
             + Send
             + Sync
             + Copy
@@ -1617,8 +1616,8 @@ mod decompose {
         result.iter().map(|bit| bit.is_one()).collect()
     }
 
-    fn bits_of(values: &[Fq], num_bits: usize) -> Vec<bool> {
-        let bits = |v: &Fq| {
+    fn bits_of<F: PrimeField>(values: &[F], num_bits: usize) -> Vec<bool> {
+        let bits = |v: &F| {
             (0..num_bits)
                 .map(|i| v.into_bigint().get_bit(i))
                 .collect_vec()
@@ -1627,10 +1626,10 @@ mod decompose {
     }
 
     /// Random values, and those at the ends of the range.
-    fn values() -> Vec<Fq> {
+    fn values<F: PrimeField>() -> Vec<F> {
         let mut rng = rand::thread_rng();
-        let mut values = (0..COUNT - 3).map(|_| Fq::rand(&mut rng)).collect_vec();
-        values.extend([Fq::zero(), Fq::one(), -Fq::one()]);
+        let mut values = (0..COUNT - 3).map(|_| F::rand(&mut rng)).collect_vec();
+        values.extend([F::zero(), F::one(), -F::one()]);
         values
     }
 
@@ -1659,20 +1658,13 @@ mod decompose {
             .for_each(|h| h.join().unwrap());
     }
 
-    #[test]
-    fn shamir_mask_bits() {
-        assert_eq!(bits::mask_bits::<Fq>().unwrap(), 254);
-        assert_eq!(bits::mask_bits::<ark_pallas::Fr>().unwrap(), 254);
-    }
-
     // With prepared edaBits and daBits for a part of the values, and fresh ones for the rest
-    #[test]
-    fn shamir_decompose() {
+    fn decompose<F: PrimeField>() {
         for ((num_parties, threshold), num_bits) in [(3, 1), (4, 1), (5, 2), (7, 3)]
             .into_iter()
-            .cartesian_product([255, 10])
+            .cartesian_product([F::MODULUS_BIT_SIZE as usize, 10])
         {
-            let values = values();
+            let values = values::<F>();
             let is_result = run_with_shares(
                 num_parties,
                 threshold,
@@ -1694,10 +1686,39 @@ mod decompose {
     }
 
     #[test]
-    fn shamir_decompose_products() {
-        const NUM_BITS: usize = 255;
+    fn shamir_decompose_pallas() {
+        decompose::<Fq>();
+    }
+
+    // Moduli far from a power of two: about 0.76 * 2^254 and 0.91 * 2^255
+    #[test]
+    fn shamir_decompose_bn254() {
+        decompose::<ark_bn254::Fr>();
+    }
+
+    #[test]
+    fn shamir_decompose_bls12_381() {
+        decompose::<ark_bls12_381::Fr>();
+    }
+
+    #[test]
+    fn shamir_decompose_more_bits_than_the_field() {
+        let handles = LocalNetwork::new(3).into_iter().map(|net| {
+            std::thread::spawn(move || {
+                let mut state: ShamirState<ark_bn254::Fr> =
+                    ShamirPreprocessing::new(3, 1, 0, &net).unwrap().into();
+                let mut edabits = EdaBits::default();
+                bits::decompose_binary(&[Default::default()], 255, &mut edabits, &net, &mut state)
+                    .is_err()
+            })
+        });
+        assert!(handles.collect_vec().into_iter().all(|h| h.join().unwrap()));
+    }
+
+    fn decompose_products<F: PrimeField>() {
+        let num_bits = F::MODULUS_BIT_SIZE as usize;
         for (num_parties, threshold) in [(3, 1), (5, 2)] {
-            let (a, b, c) = (values(), values(), values());
+            let (a, b, c) = (values::<F>(), values::<F>(), values::<F>());
             let should_result = izip!(&a, &b, &c).map(|(a, b, c)| *a * b + c).collect_vec();
             let inputs = [a, b, c].concat();
             let is_result = run_with_shares(
@@ -1712,7 +1733,7 @@ mod decompose {
                         a,
                         b,
                         c,
-                        NUM_BITS,
+                        num_bits,
                         &mut edabits,
                         &mut dabits,
                         net,
@@ -1721,8 +1742,18 @@ mod decompose {
                     .unwrap()
                 },
             );
-            assert_eq!(is_result, bits_of(&should_result, NUM_BITS));
+            assert_eq!(is_result, bits_of(&should_result, num_bits));
         }
+    }
+
+    #[test]
+    fn shamir_decompose_products_pallas() {
+        decompose_products::<Fq>();
+    }
+
+    #[test]
+    fn shamir_decompose_products_bn254() {
+        decompose_products::<ark_bn254::Fr>();
     }
 }
 
