@@ -352,33 +352,35 @@ pub fn decompose_bounded<F: PrimeField, N: Network>(
     })
 }
 
-/// The product of each row, all rows in the same rounds; 1 for an empty row.
-fn products<F: PrimeField, N: Network>(
-    mut rows: Vec<Vec<ShamirShare<F>>>,
+/// The AND of each row of bits over GF(2^8), all rows in the same rounds; 1 for an empty
+/// row.
+fn all<N: Network>(
+    mut rows: Vec<Vec<Gf256>>,
     net: &N,
-    state: &mut ShamirState<F>,
-) -> eyre::Result<Vec<ShamirShare<F>>> {
+    state: &mut dealing::Dealing,
+) -> eyre::Result<Vec<Gf256>> {
     while rows.iter().any(|row| row.len() > 1) {
         let pairs = rows.iter().flat_map(|row| row.as_chunks::<2>().0);
         let (lhs, rhs): (Vec<_>, Vec<_>) = pairs.map(|[a, b]| (*a, *b)).unzip();
-        let mut products = arithmetic::mul_vec(&lhs, &rhs, net, state)?.into_iter();
+        let mut products = binary::and(&lhs, &rhs, net, state)?.into_iter();
         for row in rows.iter_mut() {
             let rest = row.as_chunks::<2>().1.to_vec();
             *row = products.by_ref().take(row.len() / 2).collect();
             row.extend(rest);
         }
     }
-    let one = arithmetic::promote_to_trivial_share(F::one());
     Ok(rows
         .into_iter()
-        .map(|mut row| row.pop().unwrap_or(one))
+        .map(|mut row| row.pop().unwrap_or(Gf256::ONE))
         .collect())
 }
 
 /// Shares of the bits `a[i] < b[i]` and `a[i] == b[i]` for values which the caller
 /// guarantees to be below `2^num_bits`: `a - b + 2^num_bits` has bit `num_bits` set unless
-/// `a < b`, and no other bit if `a == b`. A [`decompose_bounded`] of `num_bits + 1` bits
-/// and `num_bits` multiplications per pair.
+/// `a < b`, and no other bit if `a == b`.
+///
+/// A [`decompose_bounded_binary`] of `num_bits + 1` bits and `num_bits` ANDs per pair,
+/// all over GF(2^8); only the two results are converted to the field, with a daBit each.
 #[expect(clippy::type_complexity)]
 pub fn lt_and_eq_bounded<F: PrimeField, N: Network>(
     a: &[ShamirShare<F>],
@@ -400,20 +402,21 @@ pub fn lt_and_eq_bounded<F: PrimeField, N: Network>(
         .zip(b)
         .map(|(a, b)| arithmetic::add_public(*a - *b, shift))
         .collect();
-    let mut differences = decompose_bounded(&shifted, num_bits + 1, dabits, net, state)?;
-    let one = F::one();
-    // Equal if the top bit is set and no other.
-    let less = differences
+    let mut differences = decompose_bounded_binary(&shifted, num_bits + 1, net, state)?;
+    // Less unless the top bit is set; equal if it is set and no other.
+    let less: Vec<Gf256> = differences
         .iter_mut()
         .map(|difference| {
-            let top = difference[num_bits];
             for bit in &mut difference[..num_bits] {
-                *bit = arithmetic::add_public(-*bit, one);
+                *bit += Gf256::ONE;
             }
-            arithmetic::add_public(-top, one)
+            difference[num_bits] + Gf256::ONE
         })
         .collect();
-    Ok((less, products(differences, net, state)?))
+    let equal = all(differences, net, state.dealing())?;
+    let mut less = to_field(&[less, equal].concat(), dabits, net, state)?;
+    let equal = less.split_off(a.len());
+    Ok((less, equal))
 }
 
 /// The bits of a block of the borrow circuit that is resolved without interaction.

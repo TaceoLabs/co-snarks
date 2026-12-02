@@ -1589,6 +1589,9 @@ mod bits {
                 let (less, equal) =
                     bits::lt_and_eq_bounded(&a, &b, NUM_BITS, &mut dabits, net, &mut state)
                         .unwrap();
+                // Two bits per pair reach the field, and nothing is multiplied there.
+                assert_eq!(dabits.shortfall(), 2 * a.len());
+                assert_eq!(state.pairs_used(), 2 * a.len() * threshold);
                 (
                     arithmetic::open_vec(&less, net, &mut state).unwrap(),
                     arithmetic::open_vec(&equal, net, &mut state).unwrap(),
