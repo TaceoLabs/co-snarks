@@ -30,6 +30,15 @@
 //! dealer. `c` is opened, and the bits of `x` are the low bits of `c - R`: an adder per
 //! further dealer and one subtraction from a public number, over `k` bits. Comparison
 //! ([`lt_eq`]) is a decomposition of the shifted difference.
+//!
+//! # Bit decomposition of any value
+//!
+//! For every value of a field of any modulus ([`decompose`]), with an edaBit
+//! ([`EdaBits`]) as the mask: each party `0..=t` deals a uniform field element and the
+//! bits of its canonical representative over GF(2^8). Their sum `r` in the field is
+//! uniform, so the opened `c = x + r` hides `x` perfectly. The bits of the dealers are
+//! added as integers and not reduced, so `x` is `c + k p` minus that sum for one of
+//! `t + 2` values of `k`, which a borrow per candidate selects.
 
 use ark_ff::{BigInteger, PrimeField};
 use mpc_net::Network;
@@ -407,23 +416,6 @@ pub fn lt_eq<F: PrimeField, N: Network>(
     Ok((less, products(differences, net, state)?))
 }
 
-/// The number of mask bits `m` for the full decomposition of values of `F`: the largest
-/// with `2^m < p`. Fails if a mask of `m` bits is not statistically close to uniform in
-/// `F`, which it is for `p = 2^m + delta` with `delta < 2^(m - STATISTICAL)`.
-pub fn mask_bits<F: PrimeField>() -> eyre::Result<usize> {
-    let m = F::MODULUS_BIT_SIZE as usize - 1;
-    // delta = p - 2^m
-    let mut delta = F::MODULUS;
-    let mut power = F::BigInt::from(1u64);
-    power <<= m as u32;
-    delta.sub_with_borrow(&power);
-    eyre::ensure!(
-        delta.num_bits() + STATISTICAL <= m as u32,
-        "the modulus of the field is not close enough to a power of two for a masked opening"
-    );
-    Ok(m)
-}
-
 /// The bits of a block of the borrow circuit that is resolved without interaction.
 const BLOCK: usize = 4;
 
@@ -540,8 +532,9 @@ fn block_prefixes() -> [[(u16, u16); BLOCK]; 16] {
 /// edaBits (Escudero, Ghosh, Keller, Rachuri and Scholl, CRYPTO 2020) in their
 /// semi-honest form: random masks `r` shared in the field together with the bits, shared
 /// over GF(2^8), of an integer `R` with `r = R mod p`. `R` is the sum of one number below
-/// `2^m` ([`mask_bits`]) from each of the parties `0..=t`, so it has
-/// `m + ceil(log2(t + 1))` bits.
+/// `p` from each of the parties `0..=t`, so it has `ceil(log2(p)) + ceil(log2(t + 1))`
+/// bits. The number of an honest dealer is uniform below `p`, so `r` is uniform in the
+/// field, of any modulus; `R` is not reduced, which [`decompose`] accounts for.
 ///
 /// They do not depend on any input, so they can be prepared ahead of time, all in the same
 /// rounds; each masks one full decomposition ([`decompose`]). They belong to the parties and
@@ -568,33 +561,36 @@ impl<F: PrimeField> Default for EdaBits<F> {
 }
 
 impl<F: PrimeField> EdaBits<F> {
-    /// `count` fresh edaBits. Fails unless the field has [`mask_bits`].
+    /// `count` fresh edaBits.
     pub fn generate<N: Network>(
         count: usize,
         net: &N,
         state: &mut ShamirState<F>,
     ) -> eyre::Result<Self> {
-        let m = mask_bits::<F>()?;
+        let width = F::MODULUS_BIT_SIZE as usize;
         let sharing = Some((state.num_parties, state.threshold));
         let dealers: Vec<usize> = (0..=state.threshold).collect();
-        let own = own_bits(state, count * m);
-        let own_values: Option<Vec<F>> = own.as_ref().map(|bits| {
-            let value = |bits: &[bool]| {
-                let bits = bits.iter().rev();
-                bits.fold(F::zero(), |acc, bit| acc.double() + F::from(*bit))
-            };
-            bits.chunks(m).map(value).collect()
+        // The number of each dealer: a uniform field element, and the bits of its
+        // canonical representative.
+        let own_values: Option<Vec<F>> = dealers.contains(&state.id).then(|| {
+            let rng = &mut state.rng_buffer.rng;
+            (0..count).map(|_| F::rand(rng)).collect()
         });
-        let own_bits: Option<Vec<Gf256>> =
-            own.map(|bits| bits.iter().map(|b| Gf256::promote(*b)).collect());
+        let own_bits: Option<Vec<Gf256>> = own_values.as_ref().map(|values| {
+            let bits = |value: &F| {
+                let value = value.into_bigint();
+                (0..width).map(move |i| Gf256::promote(value.get_bit(i)))
+            };
+            values.iter().flat_map(bits).collect()
+        });
         let values = dealing::deal_sum(&dealers, own_values.as_deref(), count, net, state)?;
         let state = state.dealing();
-        let dealt = state.deal(&dealers, own_bits.as_deref(), count * m, net)?;
+        let dealt = state.deal(&dealers, own_bits.as_deref(), count * width, net)?;
 
         // The bits of the sum of the numbers of the dealers: a tree of adders, each level
         // one bit wider.
         let numbers = |dealt: &Vec<Gf256>| -> Vec<Vec<Gf256>> {
-            dealt.chunks(m).map(<[_]>::to_vec).collect()
+            dealt.chunks(width).map(<[_]>::to_vec).collect()
         };
         let mut summands: Vec<Vec<Vec<Gf256>>> = dealt.iter().map(numbers).collect();
         while summands.len() > 1 {
@@ -748,11 +744,10 @@ fn decompose_binary_of<F: PrimeField, N: Network>(
     let values = match input {
         Input::Values(values) | Input::Products(_, _, values) => values,
     };
-    let m = mask_bits::<F>()?;
+    let modulus_bits = F::MODULUS_BIT_SIZE as usize;
     eyre::ensure!(
-        num_bits <= m + 1,
-        "decompose: a field element has {} bits",
-        m + 1
+        num_bits <= modulus_bits,
+        "decompose: a field element has {modulus_bits} bits"
     );
     let (count, t) = (values.len(), state.threshold);
     eyre::ensure!(t >= 1, "decompose: a threshold of 0 shares nothing");
@@ -775,10 +770,9 @@ fn decompose_binary_of<F: PrimeField, N: Network>(
         Input::Products(a, b, _) => arithmetic::mul_add_open_vec(a, b, &masked, net, state)?,
     };
 
-    // Candidates c + k p for k in 0..=t + 1, as integers below (t + 2) 2^(m + 1). R is
-    // smaller.
+    // Candidates c + k p for k in 0..=t + 1, as integers below (t + 2) p. R is smaller.
     let candidates = t + 2;
-    let width = m + 1 + candidates.next_power_of_two().ilog2() as usize;
+    let width = modulus_bits + candidates.next_power_of_two().ilog2() as usize;
     let limbs = width / 64 + 1;
     let modulus = F::MODULUS;
     let add_modulus = |number: &mut Vec<u64>| {
@@ -921,12 +915,11 @@ fn select_to_field<F: PrimeField, N: Network>(
 }
 
 /// The `num_bits` low bits, least significant first, of the canonical representative of
-/// every value, for a field with `p = 2^m + delta` and small `delta` ([`mask_bits`]), as
-/// the Pasta fields are; BN254 and BLS12-381 are not. With an edaBit `r` per value:
+/// every value, of a field of any modulus `p`. With an edaBit `r` per value:
 ///
-/// 1. `c = x + r mod p` is opened; one honest summand of `r` is within `delta / 2^m` of
-///    uniform in the field, so `c` hides `x` statistically. Over the integers
-///    `x + R = c + k p` for one `k` in `0..=t + 1`.
+/// 1. `c = x + r mod p` is opened; `r` is uniform in the field, so `c` hides `x`
+///    perfectly. `R`, the integer whose bits are shared, is below `(t + 1) p`, so over the
+///    integers `x + R = c + k p` for one `k` in `0..=t + 1`.
 /// 2. The right `k` is the smallest for which `c + k p - R` has no borrow out. All `t + 2`
 ///    differences are computed, subtractions from a public number in `ceil(log2)` AND
 ///    levels of which the first two are prepared with the edaBit, and one AND per bit and
@@ -960,15 +953,4 @@ pub fn decompose_products<F: PrimeField, N: Network>(
 ) -> eyre::Result<Vec<Vec<ShamirShare<F>>>> {
     let selection = decompose_products_binary(a, b, c, num_bits, edabits, net, state)?;
     select_to_field(selection, c.len(), dabits, net, state)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn common_fields_have_no_mask_bits() {
-        assert!(mask_bits::<ark_bn254::Fr>().is_err());
-        assert!(mask_bits::<ark_bls12_381::Fr>().is_err());
-    }
 }
