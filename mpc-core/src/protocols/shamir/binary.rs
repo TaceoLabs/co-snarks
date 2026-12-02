@@ -362,6 +362,73 @@ pub fn carries_from<N: Network>(
     Ok(generate)
 }
 
+/// The carry out of the top bit of each chain of [`carries`], and nothing else: the pairs
+/// of generate and propagate are combined in a tree, with two ANDs per pair of neighbours
+/// and one for the pair that holds bit 0, whose propagate nothing uses. The same
+/// `ceil(log2(width))` AND levels as [`carries`], but about `2 * width` ANDs per chain, not
+/// `width` per level. Zero for chains of no bits.
+pub fn carry_out<N: Network>(
+    mut generate: Vec<Gf256>,
+    mut propagate: Vec<Gf256>,
+    chains: usize,
+    width: usize,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    eyre::ensure!(
+        generate.len() == chains * width && propagate.len() == chains * width,
+        "carry_out: {chains} chains of {width} bits expected"
+    );
+    if width == 0 {
+        return Ok(vec![Gf256::ZERO; chains]);
+    }
+    let mut width = width;
+    while width > 1 {
+        // Node `j` of the next level combines the nodes `2 j` (lower) and `2 j + 1`; a
+        // last node without a neighbour moves up as it is.
+        let pairs = width / 2;
+        let next_width = width - pairs;
+        let (mut lhs, mut rhs) = (vec![], vec![]);
+        for chain in 0..chains {
+            for pair in 0..pairs {
+                let lower = chain * width + 2 * pair;
+                lhs.push(propagate[lower + 1]);
+                rhs.push(generate[lower]);
+            }
+        }
+        for chain in 0..chains {
+            for pair in 1..pairs {
+                let lower = chain * width + 2 * pair;
+                lhs.push(propagate[lower + 1]);
+                rhs.push(propagate[lower]);
+            }
+        }
+        let products = and(&lhs, &rhs, net, state)?;
+        let (to_generate, to_propagate) = products.split_at(chains * pairs);
+        let mut to_propagate = to_propagate.iter();
+        let mut next_generate = Vec::with_capacity(chains * next_width);
+        let mut next_propagate = Vec::with_capacity(chains * next_width);
+        for chain in 0..chains {
+            for pair in 0..pairs {
+                let upper = chain * width + 2 * pair + 1;
+                // g <- g xor p g' of the lower node, and p <- p p'
+                next_generate.push(generate[upper] + to_generate[chain * pairs + pair]);
+                next_propagate.push(match pair {
+                    0 => Gf256::ZERO,
+                    _ => *to_propagate.next().expect("one per pair above the first"),
+                });
+            }
+            if width % 2 == 1 {
+                let last = chain * width + width - 1;
+                next_generate.push(generate[last]);
+                next_propagate.push(propagate[last]);
+            }
+        }
+        (generate, propagate, width) = (next_generate, next_propagate, next_width);
+    }
+    Ok(generate)
+}
+
 /// The sums `a[v] + b[v]` of numbers given by their bits, least significant first: one
 /// bit more than the summands, which must have the same width for all `v`.
 pub fn add<N: Network>(
@@ -486,6 +553,28 @@ pub fn sum<N: Network>(
     Ok(sums)
 }
 
+/// Generate and propagate of the borrow chains of `C - r[chain]` over `width` bits: the
+/// borrow out of bit `i` is `r_i` or the incoming borrow if `C_i` is 0, and `r_i` and the
+/// incoming borrow otherwise.
+fn borrow_terms(
+    operand: &impl Fn(usize, usize) -> bool,
+    r: &[Vec<Gf256>],
+    width: usize,
+) -> (Vec<Gf256>, Vec<Gf256>) {
+    let (mut generate, mut propagate) = (vec![], vec![]);
+    for (chain, bits) in r.iter().enumerate() {
+        for (i, bit) in bits[..width].iter().enumerate() {
+            let (g, p) = match operand(chain, i) {
+                false => (*bit, *bit + Gf256::ONE),
+                true => (Gf256::ZERO, *bit),
+            };
+            generate.push(g);
+            propagate.push(p);
+        }
+    }
+    (generate, propagate)
+}
+
 /// The differences `C - r[chain]` of public numbers `C` and shared numbers over `width`
 /// bits, least significant first, and the borrow out of the top bit, which is `C < r`.
 /// `operand(chain, i)` is bit `i` of `C`; `r[chain]` holds at least `width` bits.
@@ -500,19 +589,7 @@ pub fn subtract_from_public<N: Network>(
         width > 0 && r.iter().all(|bits| bits.len() >= width),
         "subtract_from_public: the subtrahends have fewer than {width} bits"
     );
-    // The borrow out of bit i is r_i or the incoming borrow if C_i is 0, and r_i and the
-    // incoming borrow otherwise.
-    let (mut generate, mut propagate) = (vec![], vec![]);
-    for (chain, bits) in r.iter().enumerate() {
-        for (i, bit) in bits[..width].iter().enumerate() {
-            let (g, p) = match operand(chain, i) {
-                false => (*bit, *bit + Gf256::ONE),
-                true => (Gf256::ZERO, *bit),
-            };
-            generate.push(g);
-            propagate.push(p);
-        }
-    }
+    let (generate, propagate) = borrow_terms(&operand, r, width);
     let borrows = carries(generate, propagate, r.len(), width, net, state)?;
     let differences = (0..r.len())
         .map(|chain| {
@@ -530,6 +607,88 @@ pub fn subtract_from_public<N: Network>(
         .collect();
     let out = (0..r.len()).map(|chain| borrows[chain * width + width - 1]);
     Ok((differences, out.collect()))
+}
+
+/// The bits `a[v] < b[v]` of numbers given by their bits, least significant first and of
+/// the same width: the borrow out of `a[v] - b[v]`. One AND level more than [`carry_out`].
+/// A public number is given by its bits as public shares.
+pub fn less_than<N: Network>(
+    a: &[Vec<Gf256>],
+    b: &[Vec<Gf256>],
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    eyre::ensure!(a.len() == b.len(), "less_than: one number per side");
+    let width = a.first().map_or(0, Vec::len);
+    eyre::ensure!(
+        a.iter().chain(b).all(|bits| bits.len() == width),
+        "less_than: numbers of unequal widths"
+    );
+    if width == 0 {
+        return Ok(vec![Gf256::ZERO; a.len()]);
+    }
+    // A borrow is generated where the bit of a is 0 and that of b is 1, and passed on
+    // where the bits are equal.
+    let (flat_a, flat_b) = (a.concat(), b.concat());
+    let not_a: Vec<Gf256> = flat_a.iter().map(|a| *a + Gf256::ONE).collect();
+    let generate = and(&not_a, &flat_b, net, state)?;
+    let propagate = not_a.iter().zip(&flat_b).map(|(a, b)| *a + *b).collect();
+    carry_out(generate, propagate, a.len(), width, net, state)
+}
+
+/// [`less_than`] for public numbers on the right: the bits `a[v] < b[v]`, where
+/// `operand(v, i)` is bit `i` of `b[v]`, which must fit the width of `a[v]`. The AND
+/// level which [`less_than`] has more than [`carry_out`] is local here.
+pub fn less_than_public<N: Network>(
+    a: &[Vec<Gf256>],
+    operand: impl Fn(usize, usize) -> bool,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    let width = a.first().map_or(0, Vec::len);
+    eyre::ensure!(
+        a.iter().all(|bits| bits.len() == width),
+        "less_than_public: numbers of unequal widths"
+    );
+    if width == 0 {
+        return Ok(vec![Gf256::ZERO; a.len()]);
+    }
+    // A borrow is generated where the bit of a is 0 and that of b is 1, and passed on
+    // where the bits are equal.
+    let (mut generate, mut propagate) = (vec![], vec![]);
+    for (v, bits) in a.iter().enumerate() {
+        for (i, bit) in bits.iter().enumerate() {
+            let not_bit = *bit + Gf256::ONE;
+            let (g, p) = match operand(v, i) {
+                false => (Gf256::ZERO, not_bit),
+                true => (not_bit, *bit),
+            };
+            generate.push(g);
+            propagate.push(p);
+        }
+    }
+    carry_out(generate, propagate, a.len(), width, net, state)
+}
+
+/// [`less_than_public`] with the sides exchanged: the bits `a[v] > b[v]` for public
+/// numbers `b[v]`: the borrow out of `b[v] - a[v]`, see [`subtract_from_public`], of which
+/// only the last is computed ([`carry_out`]).
+pub fn greater_than_public<N: Network>(
+    a: &[Vec<Gf256>],
+    operand: impl Fn(usize, usize) -> bool,
+    net: &N,
+    state: &mut Dealing,
+) -> eyre::Result<Vec<Gf256>> {
+    let width = a.first().map_or(0, Vec::len);
+    eyre::ensure!(
+        a.iter().all(|bits| bits.len() == width),
+        "greater_than_public: numbers of unequal widths"
+    );
+    if width == 0 {
+        return Ok(vec![Gf256::ZERO; a.len()]);
+    }
+    let (generate, propagate) = borrow_terms(&operand, a, width);
+    carry_out(generate, propagate, a.len(), width, net, state)
 }
 
 #[cfg(test)]

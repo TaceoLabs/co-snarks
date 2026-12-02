@@ -2,13 +2,10 @@
 //!
 //! This module contains operations with arithmetic shares
 
-use core::panic;
 use mpc_net::Network;
 
 use ark_ff::PrimeField;
 use itertools::{Itertools, izip};
-use num_traits::One;
-use num_traits::Zero;
 
 use crate::protocols::rep3::detail;
 use crate::uint::{FieldUint, UintBackend};
@@ -411,17 +408,36 @@ pub fn pow_public<F: FieldUint, N: Network>(
     state: &mut Rep3State,
 ) -> eyre::Result<Rep3PrimeFieldShare<F>> {
     // TODO: are negative exponents allowed in circom?
-    let mut res = promote_to_trivial_share(state.id, F::one());
-    let mut public = public.to_uint();
-    let mut shared: FieldShare<F> = shared;
-    while !public.is_zero() {
-        if public.bit(0) {
-            res = mul(res, shared, net, state)?;
+    let public = public.to_uint();
+    // Least significant bit first. The squaring of the running power and the
+    // multiplication into the result are independent, so both go into the
+    // same round: `n - 1` squarings and `k - 1` multiplications in at most
+    // `n` rounds, for an `n`-bit exponent with `k` set bits.
+    let num_bits = public.bit_len();
+    let mut res = None;
+    let mut power = shared;
+    for bit in 0..num_bits {
+        let is_set = public.bit(bit);
+        // The power of the top bit is the last one needed
+        let square = bit + 1 < num_bits;
+        match res {
+            Some(acc) if is_set && square => {
+                let muls = mul_vec(&[acc, power], &[power, power], net, state)?;
+                res = Some(muls[0]);
+                power = muls[1];
+            }
+            Some(acc) if is_set => res = Some(mul(acc, power, net, state)?),
+            _ => {
+                if is_set {
+                    res = Some(power);
+                }
+                if square {
+                    power = mul(power, power, net, state)?;
+                }
+            }
         }
-        shared = mul(shared, shared, net, state)?;
-        public >>= 1;
     }
-    Ok(res)
+    Ok(res.unwrap_or_else(|| promote_to_trivial_share(state.id, F::one())))
 }
 
 /// Returns 1 if lhs < rhs and 0 otherwise. Checks if one shared value is less than another shared value. The result is a shared value that has value 1 if the first shared value is less than the second shared value and 0 otherwise.
@@ -705,39 +721,34 @@ pub fn neq_public<F: FieldUint, N: Network>(
 }
 
 /// Outputs whether a shared value is zero (true) or not (false).
-pub fn is_zero<F: FieldUint, N: Network>(
+///
+/// Opens the product with a random value, which is zero if the value is and uniform
+/// otherwise, except if the random value is zero. A nonzero value is therefore reported
+/// as zero with probability `1/p`, so the field must have more than 128 bits, which is
+/// checked at compile time.
+pub fn is_zero<F: PrimeField, N: Network>(
     a: FieldShare<F>,
     net: &N,
     state: &mut Rep3State,
 ) -> eyre::Result<bool> {
-    let zero_share = FieldShare::default();
-    let res = eq_bit(zero_share, a, net, state)?;
-    let x = open_bit(res, net)?;
-    Ok(x.is_one())
+    const { assert!(F::MODULUS_BIT_SIZE > 128) };
+    let r = rand(state);
+    Ok(mul_open(a, r, net, state)?.is_zero())
 }
 
-/// Computes `shared*2^public`. This is the same as `shared << public`.
+/// Computes `shared << public` as `shared * 2^public`, or zero if `public` is at least the
+/// bit size of the modulus of the underlying `PrimeField`, as a shift in circom is then.
 ///
-/// #Panics
-/// If public is larger than the bit size of the modulus of the underlying `PrimeField`.
+/// Circom drops the bits which are shifted beyond the bit size of the modulus. This does
+/// not: for a smaller shift the result is circom's only if `shared * 2^public` is below
+/// two to the bit size of the modulus.
 pub fn pow_2_public<F: FieldUint>(shared: FieldShare<F>, public: F) -> FieldShare<F> {
-    if public.is_zero() {
-        shared
+    // Compared as integers, so a shift of any size is handled
+    let shift = public.into_bigint();
+    if shift >= F::BigInt::from(u64::from(F::MODULUS_BIT_SIZE)) {
+        FieldShare::zero_share()
     } else {
-        let shift = public
-            .to_uint()
-            .try_to_usize()
-            .and_then(|s| u32::try_from(s).ok())
-            .expect("can cast shift operand to u32");
-        if shift >= F::MODULUS_BIT_SIZE {
-            panic!(
-                "Expected left shift to be maximal {}, but was {}",
-                F::MODULUS_BIT_SIZE,
-                shift
-            );
-        } else {
-            mul_public(shared, F::from(2u64).pow(public.into_bigint()))
-        }
+        mul_public(shared, F::from(2u64).pow(shift))
     }
 }
 

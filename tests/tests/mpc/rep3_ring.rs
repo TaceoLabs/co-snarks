@@ -340,6 +340,57 @@ mod ring_share {
         apply_to_all!(rep3_mul2_then_add_t, [Bit, u8, u16, u32, u64, u128, U512]);
     }
 
+    fn rep3_pow_public_t<T: IntRing2k>()
+    where
+        Standard: Distribution<T>,
+    {
+        let mut rng = thread_rng();
+        let zero = RingElement::<T>::zero();
+        let one = RingElement::<T>::one();
+        let exponents = [
+            zero,
+            one,
+            one + one,
+            rng.gen::<RingElement<T>>(),
+            rng.gen::<RingElement<T>>(),
+        ];
+        for exp in exponents {
+            let nets = LocalNetwork::new_3_parties();
+            let x = rng.gen::<RingElement<T>>();
+            let x_shares = rep3_ring::share_ring_element(x, &mut rng);
+
+            // Plain least-significant-bit-first square and multiply
+            let mut should_result = one;
+            let mut power = x;
+            for bit in 0..exp.bits() {
+                if exp.get_bit(bit) == one {
+                    should_result *= power;
+                }
+                power *= power;
+            }
+
+            let (tx1, rx1) = mpsc::channel();
+            let (tx2, rx2) = mpsc::channel();
+            let (tx3, rx3) = mpsc::channel();
+            for (net, tx, x) in izip!(nets, [tx1, tx2, tx3], x_shares.into_iter()) {
+                std::thread::spawn(move || {
+                    let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                    tx.send(arithmetic::pow_public(x, exp, &net, &mut state).unwrap())
+                });
+            }
+            let result1 = rx1.recv().unwrap();
+            let result2 = rx2.recv().unwrap();
+            let result3 = rx3.recv().unwrap();
+            let is_result = rep3_ring::combine_ring_element(result1, result2, result3);
+            assert_eq!(is_result, should_result);
+        }
+    }
+
+    #[test]
+    fn rep3_pow_public() {
+        apply_to_all!(rep3_pow_public_t, [Bit, u8, u16, u32, u64, u128, U512]);
+    }
+
     fn rep3_mul_vec_t<T: IntRing2k>()
     where
         Standard: Distribution<T>,

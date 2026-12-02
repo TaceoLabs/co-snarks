@@ -168,9 +168,18 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWit
     }
 
     fn shift_l(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
-        // (a << shift) mod p == a * 2^shift mod p, without wide intermediates
+        // As circom: ((a * 2^shift) mod 2^bits) mod p, for the bits of the modulus. A shift
+        // by at least that many bits is therefore zero, and a smaller one drops the bits of
+        // a from `bits - shift` on. Without wide intermediates: the kept bits are below p.
         let shift = to_usize!(b);
-        Ok(a * F::from(2u64).pow([shift as u64]))
+        let bits = F::MODULUS_BIT_SIZE as usize;
+        if shift >= bits {
+            return Ok(F::zero());
+        }
+        let val = a.to_uint();
+        let keep = bits - shift;
+        let kept = val ^ ((val >> keep) << keep);
+        Ok(F::from_uint_unchecked(&kept) * F::from(2u64).pow([shift as u64]))
     }
 
     fn bool_not(&mut self, a: Self::VmType) -> Result<Self::VmType> {
