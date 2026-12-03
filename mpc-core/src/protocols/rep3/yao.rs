@@ -1343,7 +1343,7 @@ pub fn slice_xor_with_filter<F: FieldUint, N: Network>(
     slice_xor_with_filter_many(&[input1], &[input2], net, state, base_bit, rotation, filter)
 }
 
-/// Computes the BLAKE2s hash of 'num_inputs' inputs, each of 'num_bits' bits (rounded to next multiple of 8). The output is then composed into size 32 Vec of field elements.
+/// Computes the BLAKE2s hash of inputs of `num_bits` bits each (rounded to the next multiple of 8). The output is then composed into size 32 Vec of field elements.
 pub fn blake2s<F: FieldUint, N: Network>(
     input1: &[Rep3PrimeFieldShare<F>],
     net: &N,
@@ -1351,7 +1351,6 @@ pub fn blake2s<F: FieldUint, N: Network>(
     num_bits: usize,
 ) -> eyre::Result<Vec<Rep3PrimeFieldShare<F>>> {
     let total_output_elements = 32;
-    let num_inputs = input1.len();
 
     decompose_circuit_compose_blueprint!(
         &input1,
@@ -1359,11 +1358,11 @@ pub fn blake2s<F: FieldUint, N: Network>(
         state,
         total_output_elements,
         GarbledCircuits::blake2s::<_, F>,
-        (num_inputs, num_bits)
+        (num_bits)
     )
 }
 
-/// Computes the BLAKE3 hash of 'num_inputs' inputs, each of 'num_bits' bits (rounded to next multiple of 8). The output is then composed into size 32 Vec of field elements.
+/// Computes the BLAKE3 hash of inputs of `num_bits` bits each (rounded to the next multiple of 8). The output is then composed into size 32 Vec of field elements.
 pub fn blake3<F: FieldUint, N: Network>(
     input1: &[Rep3PrimeFieldShare<F>],
     net: &N,
@@ -1371,7 +1370,6 @@ pub fn blake3<F: FieldUint, N: Network>(
     num_bits: usize,
 ) -> eyre::Result<Vec<Rep3PrimeFieldShare<F>>> {
     let total_output_elements = 32;
-    let num_inputs = input1.len();
 
     decompose_circuit_compose_blueprint!(
         &input1,
@@ -1379,7 +1377,7 @@ pub fn blake3<F: FieldUint, N: Network>(
         state,
         total_output_elements,
         GarbledCircuits::blake3::<_, F>,
-        (num_inputs, num_bits)
+        (num_bits)
     )
 }
 
