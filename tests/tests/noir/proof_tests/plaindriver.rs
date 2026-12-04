@@ -122,8 +122,22 @@ fn witness_and_proof_test<H: TranscriptHasher<TranscriptFieldType>>(
     has_zk: ZeroKnowledge,
     proof_file: &str,
 ) {
-    let circuit_file = format!("../test_vectors/noir/{name}/kat/{name}.json");
     let prover_toml = format!("../test_vectors/noir/{name}/Prover.toml");
+    assert!(witness_and_proof::<H>(
+        name,
+        prover_toml,
+        has_zk,
+        proof_file
+    ));
+}
+
+fn witness_and_proof<H: TranscriptHasher<TranscriptFieldType>>(
+    name: &str,
+    prover_toml: impl AsRef<std::path::Path>,
+    has_zk: ZeroKnowledge,
+    proof_file: &str,
+) -> bool {
+    let circuit_file = format!("../test_vectors/noir/{name}/kat/{name}.json");
 
     let program_artifact =
         co_noir::program_artifact_from_reader(File::open(&circuit_file).unwrap())
@@ -186,9 +200,44 @@ fn witness_and_proof_test<H: TranscriptHasher<TranscriptFieldType>>(
         assert_eq!(proof, read_proof);
     }
 
-    let is_valid =
-        UltraHonk::<_, H>::verify::<Bn254>(proof, &public_input, &verifying_key, has_zk).unwrap();
-    assert!(is_valid);
+    UltraHonk::<_, H>::verify::<Bn254>(proof, &public_input, &verifying_key, has_zk).unwrap()
+}
+
+// The pairing check of the inner proof is deferred to the verifier of the outer proof
+#[test]
+#[ignore = "Test is too slow for the pipeline"]
+fn recursion_with_invalid_inner_proof_is_rejected() {
+    use num_bigint::BigUint;
+    const LOWER_BITS: u32 = 136;
+
+    // Negate the last commitment (KZG:W) of the inner proof
+    let prover_toml =
+        std::fs::read_to_string("../test_vectors/noir/recursion/Prover.toml").unwrap();
+    let mut lines = prover_toml.lines().map(str::to_string).collect::<Vec<_>>();
+    let len = lines.len();
+    assert_eq!(lines[len - 1], "]");
+    let limb = |line: &str| {
+        line.trim()
+            .trim_matches([',', '"'])
+            .parse::<BigUint>()
+            .unwrap()
+    };
+    let y = limb(&lines[len - 3]) + (limb(&lines[len - 2]) << LOWER_BITS);
+    let y = BigUint::from(ark_bn254::Fq::MODULUS) - y;
+    lines[len - 3] = format!(
+        "    \"{}\",",
+        &y & ((BigUint::from(1u64) << LOWER_BITS) - 1u64)
+    );
+    lines[len - 2] = format!("    \"{}\",", &y >> LOWER_BITS);
+    let tampered = std::env::temp_dir().join("recursion_invalid_inner_proof.toml");
+    std::fs::write(&tampered, lines.join("\n")).unwrap();
+
+    assert!(!witness_and_proof::<Poseidon2Sponge>(
+        "recursion",
+        &tampered,
+        ZeroKnowledge::No,
+        ""
+    ));
 }
 
 #[test]
