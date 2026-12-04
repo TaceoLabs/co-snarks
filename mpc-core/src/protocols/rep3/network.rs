@@ -211,6 +211,72 @@ pub trait Rep3NetworkExt: Network {
         self.send_many(to, data)?;
         self.recv_many(from)
     }
+
+    /// Sends 16-byte blocks (garbled circuit wires and gates) to the target party.
+    ///
+    /// The message is just the concatenated blocks: the network frames each message with its length already, so the number of blocks follows from it.
+    #[inline(always)]
+    fn send_blocks(&self, to: PartyID, blocks: Vec<[u8; 16]>) -> eyre::Result<()> {
+        self.send(to.into(), Bytes::from(blocks.into_flattened()))
+    }
+
+    /// Sends the same 16-byte blocks to the other two parties. See [`Self::send_blocks`].
+    #[inline(always)]
+    fn send_both_blocks(&self, blocks: Vec<[u8; 16]>) -> eyre::Result<()> {
+        let id = PartyID::try_from(self.id())?;
+        let data = Bytes::from(blocks.into_flattened());
+        // `clone` on `Bytes` is a refcount bump, not a copy
+        self.send(id.prev().into(), data.clone())?;
+        self.send(id.next().into(), data)?;
+        Ok(())
+    }
+
+    /// Sends 16-byte blocks, given as their concatenated bytes, without copying them. Received like the blocks of [`Self::send_blocks`]. Fails if the length is not a multiple of 16.
+    #[inline(always)]
+    fn send_block_bytes(&self, to: PartyID, blocks: Bytes) -> eyre::Result<()> {
+        check_block_message(&blocks)?;
+        self.send(to.into(), blocks)
+    }
+
+    /// Receives 16-byte blocks sent by [`Self::send_blocks`] or [`Self::send_block_bytes`].
+    #[inline(always)]
+    fn recv_blocks(&self, from: PartyID) -> eyre::Result<Vec<[u8; 16]>> {
+        let data = self.recv_block_bytes(from)?;
+        let (blocks, _) = data.as_chunks::<16>();
+        Ok(blocks.to_vec())
+    }
+
+    /// Receives 16-byte blocks like [`Self::recv_blocks`], but returns them as their concatenated bytes, without copying them out of the received message. The length is a multiple of 16.
+    #[inline(always)]
+    fn recv_block_bytes(&self, from: PartyID) -> eyre::Result<Bytes> {
+        let data = self.recv(from.into())?;
+        check_block_message(&data)?;
+        Ok(data)
+    }
 }
 
 impl<N: Network> Rep3NetworkExt for N {}
+
+/// Checks that a message consists of whole 16-byte blocks.
+fn check_block_message(data: &[u8]) -> eyre::Result<()> {
+    if !data.len().is_multiple_of(16) {
+        eyre::bail!(
+            "Malformed block message: {} bytes is not a multiple of 16",
+            data.len()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_messages_must_be_whole_blocks() {
+        assert!(check_block_message(&[]).is_ok());
+        assert!(check_block_message(&[0; 32]).is_ok());
+        assert!(check_block_message(&[0; 31]).is_err());
+        assert!(check_block_message(&[0; 8]).is_err());
+    }
+}

@@ -44,6 +44,7 @@ ark-ff = { workspace = true }
 ark-grumpkin = { workspace = true, optional = true }
 ark-pallas = { workspace = true, optional = true }
 ark-serialize = { workspace = true }
+blake3 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 eyre = { workspace = true }
 itertools = { workspace = true, optional = true }
@@ -55,7 +56,6 @@ rand_chacha = { workspace = true }
 rayon = { workspace = true, optional = true }
 ruint = { workspace = true, features = ["ark-ff-06", "num-bigint"], optional = true }
 serde = { workspace = true }
-sha3 = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 taceo-ark-algebra = { workspace = true, optional = true }
@@ -82,13 +82,13 @@ rep3 = [
     "dep:ark-bls12-381",
     "dep:ark-bn254",
     "dep:ark-grumpkin",
+    "dep:blake3",
     "dep:bytes",
     "dep:itertools",
     "dep:nom",
     "dep:rand",
     "dep:rayon",
     "dep:ruint",
-    "dep:sha3",
     "dep:subtle",
     "dep:taceo-ark-algebra",
     "dep:thiserror",

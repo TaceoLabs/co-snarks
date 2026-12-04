@@ -9,7 +9,7 @@
 //! This implementation is heavily inspired by [fancy-garbling](https://github.com/GaloisInc/swanky/blob/5ff648457218b74da9d8323b7ca47166ff5be4b3/fancy-garbling/src/garble/garbler.rs)
 
 use super::fancy::{BinaryBundle, Block, Fancy, FancyBinary, GcError, WireMod2, output_tweak};
-use super::{GCInputs, GCUtils, circuits::FancyBinaryConstant};
+use super::{CircuitHasher, GCInputs, GCUtils, circuits::FancyBinaryConstant};
 use crate::uint::FieldUint;
 use crate::{
     RngType,
@@ -18,7 +18,6 @@ use crate::{
 use core::panic;
 use mpc_net::Network;
 use rand::SeedableRng;
-use sha3::{Digest, Sha3_256};
 
 /// This struct implements the garbler for replicated 3-party garbled circuits as described in [ABY3](https://eprint.iacr.org/2018/403.pdf).
 pub struct StreamingRep3Garbler<'a, N: Network> {
@@ -28,7 +27,7 @@ pub struct StreamingRep3Garbler<'a, N: Network> {
     current_output: usize,
     current_gate: usize,
     pub(crate) rng: RngType,
-    hash: Sha3_256, // For the ID2 to match everything sent with one hash
+    hash: CircuitHasher, // For the ID2 to match everything sent with one hash
     const_zero: Option<WireMod2>,
     const_one: Option<WireMod2>,
 }
@@ -56,7 +55,7 @@ impl<'a, N: Network> StreamingRep3Garbler<'a, N> {
             current_output: 0,
             current_gate: 0,
             rng,
-            hash: Sha3_256::default(),
+            hash: CircuitHasher::default(),
             const_zero: None,
             const_one: None,
         }
@@ -140,7 +139,7 @@ impl<'a, N: Network> StreamingRep3Garbler<'a, N> {
     /// As ID2, send a hash of the sent data to the evaluator.
     pub fn send_hash(&self) -> eyre::Result<()> {
         if self.id == PartyID::ID2 {
-            let digest = self.hash.clone().finalize();
+            let digest = self.hash.finalize();
             self.net.send_to(PartyID::ID0, digest.as_slice())?;
         }
         Ok(())
@@ -156,7 +155,7 @@ impl<'a, N: Network> StreamingRep3Garbler<'a, N> {
                 self.net.send_to(PartyID::ID0, block.as_ref())?;
             }
             PartyID::ID2 => {
-                self.hash.update(block.as_ref());
+                self.hash.update(block);
             }
         }
         Ok(())

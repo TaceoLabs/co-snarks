@@ -29,6 +29,47 @@ pub struct GCInputs<F> {
     pub delta: F,
 }
 
+/// Hashes the blocks of a garbled circuit for the check that both garblers garbled the same circuit: BLAKE3 over the concatenated blocks.
+///
+/// Blocks are fed to BLAKE3 in batches of [`Self::BATCH_BYTES`], since it only reaches its full speed on large inputs (about 4x faster than per block).
+#[derive(Default)]
+pub(crate) struct CircuitHasher {
+    hasher: blake3::Hasher,
+    buffer: Vec<u8>,
+}
+
+impl CircuitHasher {
+    /// The most chunks BLAKE3 hashes in parallel (AVX-512).
+    const MAX_SIMD_DEGREE: usize = 16;
+    /// The size of the batches fed to BLAKE3: enough chunks to use its widest SIMD implementation.
+    const BATCH_BYTES: usize = Self::MAX_SIMD_DEGREE * blake3::CHUNK_LEN;
+
+    /// Adds a block to the hash.
+    #[inline]
+    pub(crate) fn update(&mut self, block: &Block) {
+        if self.buffer.capacity() == 0 {
+            self.buffer.reserve_exact(Self::BATCH_BYTES);
+        }
+        self.buffer.extend_from_slice(block.as_ref());
+        if self.buffer.len() >= Self::BATCH_BYTES {
+            self.hasher.update(&self.buffer);
+            self.buffer.clear();
+        }
+    }
+
+    /// The hash of all blocks added so far.
+    pub(crate) fn finalize(&self) -> [u8; 32] {
+        let mut hasher = self.hasher.clone();
+        hasher.update(&self.buffer);
+        *hasher.finalize().as_bytes()
+    }
+
+    /// The hash of the given blocks, already concatenated, as [`Self::update`] and [`Self::finalize`] compute it.
+    pub(crate) fn hash(blocks: &[u8]) -> [u8; 32] {
+        *blake3::hash(blocks).as_bytes()
+    }
+}
+
 /// This struct contains some useful utility functions for garbled circuits.
 pub struct GCUtils {}
 
@@ -59,7 +100,7 @@ impl GCUtils {
         net: &N,
         id: PartyID,
     ) -> eyre::Result<BinaryBundle<WireMod2>> {
-        let rcv: Vec<[u8; 16]> = net.recv_many(id)?;
+        let rcv = net.recv_blocks(id)?;
         if rcv.len() != n_bits {
             eyre::bail!("Invalid number of elements received",);
         }
@@ -79,7 +120,7 @@ impl GCUtils {
         for val in input.iter() {
             blocks.push(<[u8; 16]>::from(val.as_block()));
         }
-        net.send_many(id, &blocks)
+        net.send_blocks(id, blocks)
     }
 
     pub(crate) fn send_inputs<N: Network>(
@@ -1553,5 +1594,28 @@ mod tests {
         bits[0] = true;
 
         assert_eq!(GCUtils::bits_to_field::<F>(&bits).unwrap(), F::from(1u64));
+    }
+
+    #[test]
+    fn circuit_hasher_batching_matches_bulk_hash() {
+        let batch_blocks = CircuitHasher::BATCH_BYTES / 16;
+        for n in [
+            0,
+            1,
+            batch_blocks - 1,
+            batch_blocks,
+            batch_blocks + 1,
+            3 * batch_blocks + 7,
+        ] {
+            let blocks: Vec<[u8; 16]> = (0..n).map(|i| [(i % 251) as u8; 16]).collect();
+            let mut hasher = CircuitHasher::default();
+            for block in &blocks {
+                hasher.update(&Block::from(*block));
+            }
+            let bulk = CircuitHasher::hash(blocks.as_flattened());
+            assert_eq!(hasher.finalize(), bulk, "{n} blocks");
+            // Finalizing does not consume the state
+            assert_eq!(hasher.finalize(), bulk, "{n} blocks, finalized twice");
+        }
     }
 }
