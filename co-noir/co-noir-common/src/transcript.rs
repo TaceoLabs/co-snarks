@@ -28,8 +28,12 @@ pub trait TranscriptHasher<F: PrimeField> {
     fn hash(buffer: Vec<Self::DataType>) -> Self::DataType;
     fn convert_scalarfield_into<P: HonkCurve<F>>(element: &P::ScalarField) -> Vec<Self::DataType>;
     fn convert_point<P: HonkCurve<F>>(element: &P::Affine) -> Vec<Self::DataType>;
-    fn convert_scalarfield_back<P: HonkCurve<F>>(elements: &[Self::DataType]) -> P::ScalarField;
-    fn convert_basefield_back<P: HonkCurve<F>>(elements: &[Self::DataType]) -> P::BaseField;
+    fn convert_scalarfield_back<P: HonkCurve<F>>(
+        elements: &[Self::DataType],
+    ) -> HonkProofResult<P::ScalarField>;
+    fn convert_basefield_back<P: HonkCurve<F>>(
+        elements: &[Self::DataType],
+    ) -> HonkProofResult<P::BaseField>;
     fn convert_challenge_into<P: HonkCurve<F>>(challenge: &F) -> Self::DataType;
     fn convert_destinationfield_to_scalarfield<P: HonkCurve<F>>(
         element: &Self::DataType,
@@ -66,12 +70,16 @@ impl<F: PrimeField, const T: usize, const R: usize, H: FieldHash<F, T> + Default
         res
     }
 
-    fn convert_scalarfield_back<P: HonkCurve<F>>(elements: &[Self::DataType]) -> P::ScalarField {
-        P::convert_scalarfield_back(elements)
+    fn convert_scalarfield_back<P: HonkCurve<F>>(
+        elements: &[Self::DataType],
+    ) -> HonkProofResult<P::ScalarField> {
+        Ok(P::convert_scalarfield_back(elements))
     }
 
-    fn convert_basefield_back<P: HonkCurve<F>>(elements: &[Self::DataType]) -> P::BaseField {
-        P::convert_basefield_back(elements)
+    fn convert_basefield_back<P: HonkCurve<F>>(
+        elements: &[Self::DataType],
+    ) -> HonkProofResult<P::BaseField> {
+        Ok(P::convert_basefield_back(elements))
     }
 
     fn convert_challenge_into<P: HonkCurve<F>>(challenge: &F) -> Self::DataType {
@@ -277,7 +285,7 @@ where
     ) -> HonkProofResult<P::ScalarField> {
         let elements = self.receive_n_from_prover(label, H::NUM_SCALARFIELD_ELEMENTS)?;
 
-        Ok(H::convert_scalarfield_back::<P>(&elements))
+        H::convert_scalarfield_back::<P>(&elements)
     }
 
     pub fn receive_point_from_prover<P: HonkCurve<F>>(
@@ -291,7 +299,7 @@ where
         let coords = elements
             .chunks_exact(H::NUM_BASEFIELD_ELEMENTS)
             .map(H::convert_basefield_back::<P>)
-            .collect::<Vec<_>>();
+            .collect::<HonkProofResult<Vec<_>>>()?;
 
         let x: P::BaseField = coords[0];
         let y: P::BaseField = coords[1];
@@ -314,12 +322,10 @@ where
 
         // `as_chunks` is not possible here since associated consts cannot be used as const generics on stable
         #[allow(clippy::chunks_exact_to_as_chunks)]
-        let elements = elements
+        elements
             .chunks_exact(H::NUM_SCALARFIELD_ELEMENTS)
             .map(H::convert_scalarfield_back::<P>)
-            .collect();
-
-        Ok(elements)
+            .collect()
     }
 
     pub fn receive_fr_array_from_prover<P: HonkCurve<F>, const SIZE: usize>(
@@ -335,7 +341,7 @@ where
             .chunks_exact(H::NUM_SCALARFIELD_ELEMENTS)
             .zip(res.iter_mut())
         {
-            let el = H::convert_scalarfield_back::<P>(src);
+            let el = H::convert_scalarfield_back::<P>(src)?;
             *des = el;
         }
         Ok(res)

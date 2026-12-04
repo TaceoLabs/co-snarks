@@ -1,9 +1,20 @@
+use crate::honk_proof::{HonkProofError, HonkProofResult};
 use crate::transcript::TranscriptHasher;
 use ark_ec::AffineRepr;
 use ark_ff::{PrimeField, Zero};
 use noir_types::U256;
+use num_bigint::BigUint;
 use ruint::Uint;
 use sha3::{Digest, Keccak256};
+
+/// Converts a value into a field element, rejecting values >= the modulus.
+fn canonical_field_element<F: PrimeField>(element: &U256) -> HonkProofResult<F> {
+    let value = BigUint::from_bytes_be(&element.0.to_be_bytes::<32>());
+    if value >= F::MODULUS.into() {
+        return Err(HonkProofError::NonCanonicalFieldElement);
+    }
+    Ok(F::from(value))
+}
 
 impl<F: PrimeField> TranscriptHasher<F> for Keccak256 {
     fn hash(buffer: Vec<Self::DataType>) -> Self::DataType {
@@ -54,18 +65,16 @@ impl<F: PrimeField> TranscriptHasher<F> for Keccak256 {
 
     fn convert_scalarfield_back<P: crate::honk_curve::HonkCurve<F>>(
         elements: &[Self::DataType],
-    ) -> P::ScalarField {
+    ) -> HonkProofResult<P::ScalarField> {
         debug_assert_eq!(elements.len(), 1);
-        let bytes = elements[0].0.to_be_bytes::<32>();
-        P::ScalarField::from_be_bytes_mod_order(&bytes)
+        canonical_field_element(&elements[0])
     }
 
     fn convert_basefield_back<P: crate::honk_curve::HonkCurve<F>>(
         elements: &[Self::DataType],
-    ) -> P::BaseField {
+    ) -> HonkProofResult<P::BaseField> {
         debug_assert_eq!(elements.len(), 1);
-        let bytes = elements[0].0.to_be_bytes::<32>();
-        P::BaseField::from_be_bytes_mod_order(&bytes)
+        canonical_field_element(&elements[0])
     }
 
     fn convert_challenge_into<P: crate::honk_curve::HonkCurve<F>>(challenge: &F) -> Self::DataType {
@@ -95,5 +104,23 @@ impl<F: PrimeField> TranscriptHasher<F> for Keccak256 {
                 U256(Uint::<256, 4>::from_be_bytes(bytes))
             })
             .collect::<Vec<U256>>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ark_bn254::Fr;
+
+    #[test]
+    fn non_canonical_field_elements_are_rejected() {
+        let modulus = Uint::<256, 4>::from_limbs(Fr::MODULUS.0);
+        let one = Uint::<256, 4>::from(1u64);
+        assert_eq!(
+            canonical_field_element::<Fr>(&U256(modulus - one)).unwrap(),
+            -Fr::from(1u64)
+        );
+        assert!(canonical_field_element::<Fr>(&U256(modulus)).is_err());
+        assert!(canonical_field_element::<Fr>(&U256(modulus + one)).is_err());
     }
 }

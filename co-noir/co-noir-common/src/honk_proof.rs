@@ -16,6 +16,9 @@ pub enum HonkProofError {
     /// Invalid proof length
     #[error("Invalid proof length")]
     InvalidProofLength,
+    /// A proof element is not a canonical field element
+    #[error("Non-canonical field element")]
+    NonCanonicalFieldElement,
     /// Invalid key length
     #[error("Invalid key length")]
     InvalidKeyLength,

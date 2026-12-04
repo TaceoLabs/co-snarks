@@ -185,17 +185,17 @@ impl<C: HonkCurve<TranscriptFieldType>> VerifyingKeyBarretenberg<C> {
 
         // Read data
         let log_circuit_size: BigUint = {
-            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
+            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
             fe.into()
         };
         let log_circuit_size: u64 = log_circuit_size.to_u64_digits()[0];
         let num_public_inputs: BigUint = {
-            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
+            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
             fe.into()
         };
         let num_public_inputs: u64 = num_public_inputs.to_u64_digits()[0];
         let pub_inputs_offset: BigUint = {
-            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
+            let fe = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
             fe.into()
         };
         let pub_inputs_offset: u64 = pub_inputs_offset.to_u64_digits()[0];
@@ -203,10 +203,10 @@ impl<C: HonkCurve<TranscriptFieldType>> VerifyingKeyBarretenberg<C> {
         let mut commitments = PrecomputedEntities::default();
 
         for el in commitments.iter_mut() {
-            let x0 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
-            let x1 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
-            let y0 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
-            let y1 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset);
+            let x0 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
+            let x1 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
+            let y0 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
+            let y1 = SerializeF::<TranscriptFieldType>::read_field_element(buf, &mut offset)?;
             let x = C::convert_basefield_back(&[x0, x1]);
             let y = C::convert_basefield_back(&[y0, y1]);
             *el = C::g1_affine_from_xy(x, y);

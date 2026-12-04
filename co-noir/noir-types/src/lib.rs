@@ -236,7 +236,7 @@ impl<F: Field> SerializeF<F> {
         // Read data
         let mut res = Vec::with_capacity(num_elements);
         for _ in 0..num_elements {
-            res.push(Self::read_field_element(buf, &mut offset));
+            res.push(Self::read_field_element(buf, &mut offset)?);
         }
         debug_assert_eq!(offset, size);
         Ok(res)
@@ -309,7 +309,8 @@ impl<F: Field> SerializeF<F> {
         }
     }
 
-    pub fn read_field_element(buf: &[u8], offset: &mut usize) -> F {
+    /// Reads a field element and rejects non-canonical encodings, i.e., values >= the modulus.
+    pub fn read_field_element(buf: &[u8], offset: &mut usize) -> eyre::Result<F> {
         let mut fields = Vec::with_capacity(F::extension_degree() as usize);
 
         for _ in 0..F::extension_degree() {
@@ -319,10 +320,13 @@ impl<F: Field> SerializeF<F> {
                 bigint <<= 64;
                 bigint += data;
             }
+            if bigint >= F::BasePrimeField::MODULUS.into() {
+                eyre::bail!("non-canonical field element");
+            }
             fields.push(F::BasePrimeField::from(bigint));
         }
 
-        F::from_base_prime_field_elems(fields).expect("Should work")
+        Ok(F::from_base_prime_field_elems(fields).expect("Should work"))
     }
 }
 
@@ -610,5 +614,25 @@ impl U256 {
                 ))
             })
             .collect::<Vec<U256>>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ark_bn254::Fr;
+
+    #[test]
+    fn read_field_element_rejects_non_canonical_encodings() {
+        let modulus: BigUint = Fr::MODULUS.into();
+        let read = |value: BigUint| {
+            let mut buf = vec![0u8; 32];
+            let bytes = value.to_bytes_be();
+            buf[32 - bytes.len()..].copy_from_slice(&bytes);
+            SerializeF::<Fr>::from_buffer(&buf, false)
+        };
+        assert_eq!(read(&modulus - 1u64).unwrap(), [-Fr::from(1u64)]);
+        assert!(read(modulus.clone()).is_err());
+        assert!(read(modulus + 1u64).is_err());
     }
 }
