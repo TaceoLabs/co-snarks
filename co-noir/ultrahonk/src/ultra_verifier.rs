@@ -95,8 +95,10 @@ impl<C: HonkCurve<TranscriptFieldType>, H: TranscriptHasher<TranscriptFieldType>
             }
             points.push(if coords[0].is_zero() && coords[1].is_zero() {
                 C::Affine::zero()
+            } else if let Ok(point) = C::g1_affine_from_xy(coords[0], coords[1]) {
+                point
             } else {
-                C::g1_affine_from_xy(coords[0], coords[1])
+                return Ok(false);
             });
         }
 

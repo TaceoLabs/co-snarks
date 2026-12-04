@@ -19,6 +19,9 @@ pub enum HonkProofError {
     /// A proof element is not a canonical field element
     #[error("Non-canonical field element")]
     NonCanonicalFieldElement,
+    /// The coordinates are not a point of the prime-order subgroup
+    #[error("Invalid curve point")]
+    InvalidPoint,
     /// Invalid key length
     #[error("Invalid key length")]
     InvalidKeyLength,

@@ -1,3 +1,4 @@
+use crate::honk_proof::{HonkProofError, HonkProofResult};
 use ark_ec::short_weierstrass::Affine;
 use ark_ec::{AffineRepr, CurveGroup, short_weierstrass};
 use ark_ff::{AdditiveGroup, BigInt, Field, One, PrimeField};
@@ -25,10 +26,8 @@ pub trait HonkCurve<Des: PrimeField>: CurveGroup<BaseField: PrimeField> {
     /// checked: rejecting off-curve and wrong-subgroup points here is load-bearing. Use
     /// [`Affine::new_unchecked`] for coordinates that are already trusted.
     ///
-    /// # Panics
-    ///
-    /// Panics if the coordinates are not a point of the prime-order subgroup.
-    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> Self::Affine;
+    /// Returns an error if the coordinates are not a point of the prime-order subgroup.
+    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> HonkProofResult<Self::Affine>;
 
     /// Computes an MSM with [`taceo_ark_algebra::msm::msm_unchecked`], chopping the slices to the
     /// shorter of the two lengths.
@@ -74,8 +73,13 @@ impl HonkCurve<ark_bn254::Fr> for ark_ec::short_weierstrass::Projective<ark_bn25
     const SUBGROUP_SIZE: usize = 256;
     const LIBRA_UNIVARIATES_LENGTH: usize = 9;
 
-    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> Self::Affine {
-        Affine::new(x, y)
+    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> HonkProofResult<Self::Affine> {
+        let point = Affine::new_unchecked(x, y);
+        if point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve() {
+            Ok(point)
+        } else {
+            Err(HonkProofError::InvalidPoint)
+        }
     }
 
     fn fast_msm(bases: &[Self::Affine], scalars: &[Self::ScalarField]) -> Self {
@@ -168,8 +172,13 @@ impl HonkCurve<ark_bn254::Fr> for short_weierstrass::Projective<GrumpkinConfig> 
     const SUBGROUP_SIZE: usize = 87;
     const LIBRA_UNIVARIATES_LENGTH: usize = 3;
 
-    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> Self::Affine {
-        Affine::new(x, y)
+    fn g1_affine_from_xy(x: Self::BaseField, y: Self::BaseField) -> HonkProofResult<Self::Affine> {
+        let point = Affine::new_unchecked(x, y);
+        if point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve() {
+            Ok(point)
+        } else {
+            Err(HonkProofError::InvalidPoint)
+        }
     }
 
     fn fast_msm(bases: &[Self::Affine], scalars: &[Self::ScalarField]) -> Self {
@@ -324,4 +333,18 @@ fn convert_to_grumpkin_fr(f: &ark_bn254::Fr) -> ark_grumpkin::Fr {
 
     let value = BigUint::from(fr_vec[0]) + (BigUint::from(fr_vec[1]) << (NUM_LIMB_BITS * 2));
     ark_grumpkin::Fr::from(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ark_ec::AffineRepr;
+
+    #[test]
+    fn g1_affine_from_xy_rejects_points_off_the_curve() {
+        type C = ark_bn254::G1Projective;
+        let (x, y) = ark_bn254::G1Affine::generator().xy().unwrap();
+        assert!(<C as HonkCurve<ark_bn254::Fr>>::g1_affine_from_xy(x, y).is_ok());
+        assert!(<C as HonkCurve<ark_bn254::Fr>>::g1_affine_from_xy(x, y + y).is_err());
+    }
 }
