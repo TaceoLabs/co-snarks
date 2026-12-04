@@ -255,8 +255,11 @@ impl<F: PrimeField, N: Network> BrilligDriver<F> for ShamirBrilligDriver<'_, F, 
             }
             (ShamirBrilligType::Public(public), ShamirBrilligType::Shared(secret)) => {
                 if let Public::Field(public) = public {
-                    ShamirBrilligType::Shared(shamir::arithmetic::div_shared_by_public(
-                        secret, public,
+                    ShamirBrilligType::Shared(shamir::arithmetic::div_public_by_shared(
+                        public,
+                        secret,
+                        self.net,
+                        &mut self.state,
                     )?)
                 } else {
                     panic!("type mismatch. Can only div matching values")
@@ -264,11 +267,8 @@ impl<F: PrimeField, N: Network> BrilligDriver<F> for ShamirBrilligDriver<'_, F, 
             }
             (ShamirBrilligType::Shared(secret), ShamirBrilligType::Public(public)) => {
                 if let Public::Field(public) = public {
-                    ShamirBrilligType::Shared(shamir::arithmetic::div_public_by_shared(
-                        public,
-                        secret,
-                        self.net,
-                        &mut self.state,
+                    ShamirBrilligType::Shared(shamir::arithmetic::div_shared_by_public(
+                        secret, public,
                     )?)
                 } else {
                     panic!("type mismatch. Can only div matching values")
@@ -465,6 +465,34 @@ mod tests {
             .collect::<Vec<_>>();
         for thread in threads {
             assert_eq!(thread.join().unwrap(), publics);
+        }
+    }
+
+    #[test]
+    fn div_with_mixed_operands_keeps_operand_order() {
+        let (x, c) = (Fr::from(6u64), Fr::from(3u64));
+        let shares = shamir::share_field_element(x, 1, 3, &mut rand::thread_rng());
+        let threads = LocalNetwork::new(3)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, share)| {
+                std::thread::spawn(move || {
+                    let preprocessing = ShamirPreprocessing::new(3, 1, 0, &net).unwrap();
+                    let mut driver =
+                        ShamirBrilligDriver::<Fr, _>::new(&net, ShamirState::from(preprocessing));
+                    let x = ShamirBrilligType::Shared(share);
+                    let c = ShamirBrilligType::Public(PlainBrilligType::Field(c));
+                    [(x.clone(), c.clone()), (c, x)].map(|(lhs, rhs)| {
+                        let ShamirBrilligType::Shared(res) = driver.div(lhs, rhs).unwrap() else {
+                            unreachable!("the quotient must be shared")
+                        };
+                        shamir::arithmetic::open(res, &net, &mut driver.state).unwrap()
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), [x / c, c / x]);
         }
     }
 }
