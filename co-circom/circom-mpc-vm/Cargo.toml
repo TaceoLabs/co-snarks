@@ -14,7 +14,7 @@ readme.workspace = true
 ark-ff.workspace = true
 ark-serialize.workspace = true
 bincode.workspace = true
-co-circom-types = { version = "0.6.0", path = "../co-circom-types" }
+taceo-co-circom-types = { version = "0.6.0", path = "../co-circom-types" }
 eyre.workspace = true
 itertools.workspace = true
 serde.workspace = true
