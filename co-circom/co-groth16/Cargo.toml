@@ -1,7 +1,10 @@
 [package]
-name = "co-groth16"
+name = "taceo-co-groth16"
 version = "0.10.0"
-publish.workspace = true
+description = "Collaborative Groth16 prover on top of the MPC protocols in co-snarks"
+publish = true
+readme = "README.md"
+keywords = ["mpc", "groth16", "zero-knowledge", "snark"]
 authors.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -10,6 +13,9 @@ license.workspace = true
 rust-version.workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "co_groth16"
 
 [features]
 default = []
@@ -23,7 +29,7 @@ ark-poly = { workspace = true }
 ark-relations = { workspace = true }
 taceo-groth16 = { package = "taceo-groth16", version = "0.2.0" }
 ark-serialize = { workspace = true }
-co-circom-types = { version = "0.6.0", path = "../co-circom-types" }
+taceo-co-circom-types = { version = "0.6.0", path = "../co-circom-types" }
 eyre = { workspace = true }
 taceo-mpc-core = { version = "0.10.1", path = "../../mpc-core", features = ["rep3", "shamir"] }
 taceo-mpc-net = { version = "0.5.0", path = "../../mpc-net" }

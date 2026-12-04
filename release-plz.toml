@@ -10,6 +10,14 @@ release = true
 name = "taceo-mpc-net"
 release = true
 
+[[package]]
+name = "taceo-co-circom-types"
+release = true
+
+[[package]]
+name = "taceo-co-groth16"
+release = true
+
 [changelog]
 header = """# Changelog
 

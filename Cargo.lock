@@ -1142,10 +1142,10 @@ dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
  "bincode",
- "co-circom-types",
  "eyre",
  "itertools 0.15.0",
  "serde",
+ "taceo-co-circom-types",
  "taceo-mpc-core",
  "taceo-mpc-net",
  "tracing",
@@ -1306,8 +1306,6 @@ dependencies = [
  "circom-mpc-compiler",
  "circom-mpc-vm",
  "clap",
- "co-circom-types",
- "co-groth16",
  "co-plonk",
  "color-eyre",
  "criterion",
@@ -1319,54 +1317,12 @@ dependencies = [
  "serde",
  "serde_json",
  "taceo-circom-types",
+ "taceo-co-circom-types",
+ "taceo-co-groth16",
  "taceo-mpc-core",
  "taceo-mpc-net",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "co-circom-types"
-version = "0.6.0"
-dependencies = [
- "ark-ff 0.6.0",
- "ark-serialize 0.6.0",
- "eyre",
- "num-bigint 0.4.8",
- "num-traits",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "taceo-circom-types",
- "taceo-mpc-core",
- "tracing",
-]
-
-[[package]]
-name = "co-groth16"
-version = "0.10.0"
-dependencies = [
- "ark-bls12-377",
- "ark-bls12-381",
- "ark-bn254",
- "ark-ec",
- "ark-ff 0.6.0",
- "ark-groth16",
- "ark-poly",
- "ark-relations",
- "ark-serialize 0.6.0",
- "co-circom-types",
- "eyre",
- "num-traits",
- "rand 0.8.8",
- "rayon",
- "serde_json",
- "taceo-ark-algebra",
- "taceo-circom-types",
- "taceo-groth16",
- "taceo-mpc-core",
- "taceo-mpc-net",
- "tracing",
 ]
 
 [[package]]
@@ -1449,7 +1405,6 @@ dependencies = [
  "ark-ff 0.6.0",
  "ark-poly",
  "ark-serialize 0.6.0",
- "co-circom-types",
  "eyre",
  "itertools 0.15.0",
  "num-traits",
@@ -1459,6 +1414,7 @@ dependencies = [
  "sha3",
  "taceo-ark-algebra",
  "taceo-circom-types",
+ "taceo-co-circom-types",
  "taceo-mpc-core",
  "taceo-mpc-net",
  "thiserror 2.0.21",
@@ -5191,6 +5147,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "taceo-co-circom-types"
+version = "0.6.0"
+dependencies = [
+ "ark-ff 0.6.0",
+ "ark-serialize 0.6.0",
+ "eyre",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "taceo-circom-types",
+ "taceo-mpc-core",
+ "tracing",
+]
+
+[[package]]
+name = "taceo-co-groth16"
+version = "0.10.0"
+dependencies = [
+ "ark-bls12-377",
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-ec",
+ "ark-ff 0.6.0",
+ "ark-groth16",
+ "ark-poly",
+ "ark-relations",
+ "ark-serialize 0.6.0",
+ "eyre",
+ "num-traits",
+ "rand 0.8.8",
+ "rayon",
+ "serde_json",
+ "taceo-ark-algebra",
+ "taceo-circom-types",
+ "taceo-co-circom-types",
+ "taceo-groth16",
+ "taceo-mpc-core",
+ "taceo-mpc-net",
+ "tracing",
+]
+
+[[package]]
 name = "taceo-groth16"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5315,8 +5315,6 @@ dependencies = [
  "circom-mpc-vm",
  "co-acvm",
  "co-builder",
- "co-circom-types",
- "co-groth16",
  "co-noir",
  "co-noir-common",
  "co-noir-types",
@@ -5336,6 +5334,8 @@ dependencies = [
  "sha2 0.11.0",
  "sha3",
  "taceo-circom-types",
+ "taceo-co-circom-types",
+ "taceo-co-groth16",
  "taceo-mpc-core",
  "taceo-mpc-net",
  "tracing",
