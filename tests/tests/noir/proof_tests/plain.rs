@@ -63,6 +63,11 @@ fn plain_test<H: TranscriptHasher<TranscriptFieldType>>(
         assert_eq!(proof, read_proof);
     }
 
+    let mut extended = proof.clone().inner();
+    extended.push(Default::default());
+    let extended = HonkProof::new(extended);
+    assert!(UltraHonk::<_, H>::verify(extended, &public_inputs, &verifying_key, has_zk).is_err());
+
     let is_valid =
         UltraHonk::<_, H>::verify(proof, &public_inputs, &verifying_key, has_zk).unwrap();
     assert!(is_valid);
