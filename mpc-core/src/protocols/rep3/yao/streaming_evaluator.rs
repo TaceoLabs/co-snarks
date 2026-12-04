@@ -9,17 +9,16 @@
 //! This file is heavily inspired by [fancy-garbling](https://github.com/GaloisInc/swanky/blob/5ff648457218b74da9d8323b7ca47166ff5be4b3/fancy-garbling/src/garble/evaluator.rs)
 
 use super::fancy::{BinaryBundle, Block, Fancy, FancyBinary, GcError, WireMod2, output_tweak};
-use super::{GCUtils, circuits::FancyBinaryConstant};
+use super::{CircuitHasher, GCUtils, circuits::FancyBinaryConstant};
 use crate::protocols::rep3::{id::PartyID, network::Rep3NetworkExt};
 use mpc_net::Network;
-use sha3::{Digest, Sha3_256};
 
 /// This struct implements the evaluator for replicated 3-party garbled circuits as described in [ABY3](https://eprint.iacr.org/2018/403.pdf).
 pub struct StreamingRep3Evaluator<'a, N: Network> {
     net: &'a N,
     current_output: usize,
     current_gate: usize,
-    hash: Sha3_256, // For the ID2 to match everything sent with one hash
+    hash: CircuitHasher, // For the ID2 to match everything sent with one hash
     const_zero: Option<WireMod2>,
     const_one: Option<WireMod2>,
 }
@@ -36,7 +35,7 @@ impl<'a, N: Network> StreamingRep3Evaluator<'a, N> {
             net,
             current_output: 0,
             current_gate: 0,
-            hash: Sha3_256::default(),
+            hash: CircuitHasher::default(),
             const_zero: None,
             const_one: None,
         }
@@ -123,9 +122,7 @@ impl<'a, N: Network> StreamingRep3Evaluator<'a, N> {
     /// Receive a hash of ID2 (the second garbler) to verify the garbled circuit.
     pub fn receive_hash(&mut self) -> eyre::Result<()> {
         let data: Vec<u8> = self.net.recv_from(PartyID::ID2)?;
-        let mut hash = Sha3_256::default();
-        std::mem::swap(&mut hash, &mut self.hash);
-        let digest = hash.finalize();
+        let digest = std::mem::take(&mut self.hash).finalize();
         if data != digest.as_slice() {
             eyre::bail!("Inconsistent Garbled Circuits: Hashes do not match!");
         }
@@ -148,7 +145,7 @@ impl<'a, N: Network> StreamingRep3Evaluator<'a, N> {
     /// Send a block over the network to the evaluator.
     fn receive_block(&mut self) -> eyre::Result<Block> {
         let block = self.receive_block_from(PartyID::ID1)?;
-        self.hash.update(block.as_ref()); // "Receive" from ID2
+        self.hash.update(&block); // "Receive" from ID2
 
         Ok(block)
     }

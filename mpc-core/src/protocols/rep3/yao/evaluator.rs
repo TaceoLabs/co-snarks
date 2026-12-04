@@ -8,18 +8,19 @@
 //!
 //! This file is heavily inspired by [fancy-garbling](https://github.com/GaloisInc/swanky/blob/5ff648457218b74da9d8323b7ca47166ff5be4b3/fancy-garbling/src/garble/evaluator.rs)
 
-use super::circuits::FancyBinaryConstant;
 use super::fancy::{BinaryBundle, Block, Fancy, FancyBinary, GcError, WireMod2, output_tweak};
+use super::{CircuitHasher, circuits::FancyBinaryConstant};
 use crate::protocols::rep3::{id::PartyID, network::Rep3NetworkExt};
+use bytes::Bytes;
 use mpc_net::Network;
-use sha3::{Digest, Sha3_256};
 
 /// This struct implements the evaluator for replicated 3-party garbled circuits as described in [ABY3](https://eprint.iacr.org/2018/403.pdf).
 pub struct Rep3Evaluator<'a, N: Network> {
     net: &'a N,
     current_output: usize,
     current_gate: usize,
-    circuit: Vec<[u8; 16]>,
+    /// The received circuit: its blocks, concatenated
+    circuit: Bytes,
     current_circuit_element: usize,
     const_zero: Option<WireMod2>,
     const_one: Option<WireMod2>,
@@ -37,7 +38,7 @@ impl<'a, N: Network> Rep3Evaluator<'a, N> {
             net,
             current_output: 0,
             current_gate: 0,
-            circuit: Vec::new(),
+            circuit: Bytes::new(),
             current_circuit_element: 0,
             const_zero: None,
             const_one: None,
@@ -46,10 +47,11 @@ impl<'a, N: Network> Rep3Evaluator<'a, N> {
 
     /// Get a gate from the circuit.
     fn get_block_from_circuit(&mut self) -> eyre::Result<Block> {
-        if self.current_circuit_element >= self.circuit.len() {
+        let start = 16 * self.current_circuit_element;
+        let Some(block) = self.circuit.get(start..start + 16) else {
             eyre::bail!("Too few gates in circuits.",);
-        }
-        let block = Block::from(self.circuit[self.current_circuit_element]);
+        };
+        let block = Block::from(<[u8; 16]>::try_from(block).expect("16 bytes"));
         self.current_circuit_element += 1;
         Ok(block)
     }
@@ -57,17 +59,13 @@ impl<'a, N: Network> Rep3Evaluator<'a, N> {
     /// Receive the garbled circuit from the garblers.
     pub fn receive_circuit(&mut self) -> eyre::Result<()> {
         debug_assert!(self.circuit.is_empty());
-        self.circuit = self.net.recv_many(PartyID::ID1)?;
+        self.circuit = self.net.recv_block_bytes(PartyID::ID1)?;
         self.current_circuit_element = 0;
 
-        let mut hasher = Sha3_256::default();
-        for block in &self.circuit {
-            hasher.update(block);
-        }
-        let is_hash = hasher.finalize();
+        let is_hash = CircuitHasher::hash(&self.circuit);
         let should_hash: Vec<u8> = self.net.recv_from(PartyID::ID2)?;
 
-        if should_hash != is_hash.as_slice() {
+        if should_hash != is_hash {
             eyre::bail!("Inconsistent Garbled Circuits: Hashes do not match!",);
         }
 
@@ -115,7 +113,7 @@ impl<'a, N: Network> Rep3Evaluator<'a, N> {
         // The evaluator is ID0, so ID1 and ID2 are the other two parties. This
         // serializes once and enqueues on the non-blocking send queues, so no
         // threads are needed.
-        self.net.send_both_many(&blocks)?;
+        self.net.send_both_blocks(blocks)?;
 
         Ok(())
     }
@@ -126,7 +124,7 @@ impl<'a, N: Network> Rep3Evaluator<'a, N> {
         for val in x {
             blocks.push(<[u8; 16]>::from(val.as_block()));
         }
-        self.net.send_many(PartyID::ID1, &blocks)?;
+        self.net.send_blocks(PartyID::ID1, blocks)?;
 
         Ok(())
     }

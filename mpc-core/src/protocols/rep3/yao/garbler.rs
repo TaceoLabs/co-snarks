@@ -9,16 +9,16 @@
 //! This implementation is heavily inspired by [fancy-garbling](https://github.com/GaloisInc/swanky/blob/5ff648457218b74da9d8323b7ca47166ff5be4b3/fancy-garbling/src/garble/garbler.rs)
 
 use super::fancy::{BinaryBundle, Block, Fancy, FancyBinary, GcError, WireMod2, output_tweak};
-use super::{GCInputs, GCUtils, circuits::FancyBinaryConstant};
+use super::{CircuitHasher, GCInputs, GCUtils, circuits::FancyBinaryConstant};
 use crate::uint::FieldUint;
 use crate::{
     RngType,
     protocols::rep3::{Rep3State, id::PartyID, network::Rep3NetworkExt},
 };
+use bytes::Bytes;
 use core::panic;
 use mpc_net::Network;
 use rand::SeedableRng;
-use sha3::{Digest, Sha3_256};
 
 /// This struct implements the garbler for replicated 3-party garbled circuits as described in [ABY3](https://eprint.iacr.org/2018/403.pdf).
 pub struct Rep3Garbler<'a, N: Network> {
@@ -28,8 +28,8 @@ pub struct Rep3Garbler<'a, N: Network> {
     current_output: usize,
     current_gate: usize,
     pub(crate) rng: RngType,
-    hash: Sha3_256, // For the ID2 to match everything sent with one hash
-    circuit: Vec<[u8; 16]>,
+    hash: Option<CircuitHasher>, // For the ID2 to match everything sent with one hash, until it is sent
+    circuit: Option<Vec<u8>>, // The buffered circuit of ID1 (its blocks, concatenated), until it is sent
     const_zero: Option<WireMod2>,
     const_one: Option<WireMod2>,
 }
@@ -57,8 +57,8 @@ impl<'a, N: Network> Rep3Garbler<'a, N> {
             current_output: 0,
             current_gate: 0,
             rng,
-            hash: Sha3_256::default(),
-            circuit: Vec::new(),
+            hash: (id == PartyID::ID2).then(CircuitHasher::default),
+            circuit: (id == PartyID::ID1).then(Vec::new),
             const_zero: None,
             const_one: None,
         }
@@ -71,27 +71,44 @@ impl<'a, N: Network> Rep3Garbler<'a, N> {
                 panic!("Garbler should not be PartyID::ID0");
             }
             PartyID::ID1 => {
-                self.circuit.push((*block).into());
+                self.circuit
+                    .as_mut()
+                    .expect("Gates cannot be added after the circuit was sent")
+                    .extend_from_slice(block.as_ref());
             }
             PartyID::ID2 => {
-                self.hash.update(block.as_ref());
+                self.hash
+                    .as_mut()
+                    .expect("Gates cannot be added after the circuit was sent")
+                    .update(block);
             }
         }
     }
 
     /// Sends the circuit to the evaluator
-    pub fn send_circuit(&self) -> eyre::Result<()> {
+    ///
+    /// ID1 sends the circuit, ID2 its hash. Either can only be sent once (ID1 hands its buffered circuit to the network without copying it): a second call returns an error.
+    pub fn send_circuit(&mut self) -> eyre::Result<()> {
         match self.id {
             PartyID::ID0 => {
                 panic!("Garbler should not be PartyID::ID0");
             }
             PartyID::ID1 => {
                 // Send the prepared circuit over the network to the evaluator
-                self.net.send_many(PartyID::ID0, &self.circuit)?;
+                let circuit = self
+                    .circuit
+                    .take()
+                    .ok_or_else(|| eyre::eyre!("The garbled circuit was already sent"))?;
+                self.net
+                    .send_block_bytes(PartyID::ID0, Bytes::from(circuit))?;
             }
             PartyID::ID2 => {
                 // Send the hash of the circuit to the evaluator
-                let digest = self.hash.clone().finalize();
+                let digest = self
+                    .hash
+                    .take()
+                    .ok_or_else(|| eyre::eyre!("The hash of the garbled circuit was already sent"))?
+                    .finalize();
 
                 self.net.send_to(PartyID::ID0, digest.as_slice())?;
             }
@@ -180,7 +197,7 @@ impl<'a, N: Network> Rep3Garbler<'a, N> {
     // Read `Block`s from the channel.
     #[inline(always)]
     fn read_blocks(&self) -> eyre::Result<Vec<Block>> {
-        let rcv: Vec<[u8; 16]> = self.net.recv_many(PartyID::ID0)?;
+        let rcv = self.net.recv_blocks(PartyID::ID0)?;
         let mut result = Vec::with_capacity(rcv.len());
         for block in rcv {
             result.push(Block::from(block));
