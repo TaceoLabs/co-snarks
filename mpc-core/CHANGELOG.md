@@ -2,6 +2,15 @@
 
 
 
+## [0.11.0](https://github.com/TaceoLabs/co-snarks/compare/taceo-mpc-core-v0.10.1...taceo-mpc-core-v0.11.0)
+
+### ⚡ Performance
+
+
+- *(mpc-core)* Send and check garbled circuits with less copying and hashing - ([172f22a](https://github.com/TaceoLabs/co-snarks/commit/172f22a250cf4ce28a655fd70dded439e305c532))
+- *(mpc-core)* Fewer AND gates and less duplication in the Yao circuits - ([49101eb](https://github.com/TaceoLabs/co-snarks/commit/49101eb68c99d1c07b7c916248da339da0f4f6e3))
+
+
 ## [0.10.1](https://github.com/TaceoLabs/co-snarks/compare/taceo-mpc-core-v0.10.0...taceo-mpc-core-v0.10.1)
 
 ### ⛰️ Features
