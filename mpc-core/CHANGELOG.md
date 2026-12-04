@@ -2,6 +2,14 @@
 
 
 
+## [0.10.1](https://github.com/TaceoLabs/co-snarks/compare/taceo-mpc-core-v0.10.0...taceo-mpc-core-v0.10.1)
+
+### ⛰️ Features
+
+
+- *(circom-mpc-vm)* Shamir witness extension on shared values - ([d1b3882](https://github.com/TaceoLabs/co-snarks/commit/d1b38828e5000f6830a5e6cee02be1d5de30830e))
+
+
 ## [0.10.0](https://github.com/TaceoLabs/co-snarks/compare/mpc-core-v0.9.0...mpc-core-v0.10.0) (2025-11-06)
 
 
