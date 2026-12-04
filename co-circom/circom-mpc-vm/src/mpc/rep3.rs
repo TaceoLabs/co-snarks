@@ -96,6 +96,20 @@ impl<'a, F: PrimeField, N: Network> CircomRep3VmWitnessExtension<'a, F, N> {
     }
 }
 
+impl<F: PrimeField + FieldUint, N: Network> CircomRep3VmWitnessExtension<'_, F, N> {
+    /// Of a square root and its negation, the one which is not negative in the order of
+    /// circom, as circomlib returns it: `2 * is_pos * sqrt - sqrt`.
+    fn closest_to_zero(&mut self, sqrt: ArithmeticShare<F>) -> eyre::Result<ArithmeticShare<F>> {
+        let sqrt_val = self.val(sqrt);
+        let zero_val = self.plain.val(F::zero());
+        let is_pos = arithmetic::ge_public(sqrt_val, zero_val, self.net, &mut self.state)?;
+        let mut mul = arithmetic::mul(sqrt, is_pos, self.net, &mut self.state)?;
+        mul.double_in_place();
+        mul -= sqrt;
+        Ok(mul)
+    }
+}
+
 impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
     for CircomRep3VmWitnessExtension<'_, F, N>
 {
@@ -174,6 +188,9 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 Ok(divided.into())
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
+                if b.is_zero() {
+                    bail!("integer division by zero");
+                }
                 let divisor = b.to_uint();
                 let divided = if is_power_of_two(&divisor) {
                     let divisor_bit = divisor.bit_len() - 1;
@@ -213,6 +230,9 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 Ok(result.into())
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
+                if b.is_zero() {
+                    bail!("modulo by zero");
+                }
                 let divisor = b.to_uint();
                 let result = if is_power_of_two(&divisor) {
                     let divisor_bit = divisor.bit_len() - 1;
@@ -238,15 +258,23 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
             Rep3VmType::Public(a) => Ok(self.plain.sqrt(a)?.into()),
             Rep3VmType::Arithmetic(a) => {
                 let sqrt = arithmetic::sqrt(a, self.net, &mut self.state)?;
-                // Correction to give the result closest to 0
-                // I.e., 2 * is_pos * sqrt - sqrt
-                let sqrt_val = self.val(sqrt);
-                let zero_val = self.plain.val(F::zero());
-                let is_pos = arithmetic::ge_public(sqrt_val, zero_val, self.net, &mut self.state)?;
-                let mut mul = arithmetic::mul(sqrt, is_pos, self.net, &mut self.state)?;
-                mul.double_in_place();
-                mul -= sqrt;
-                Ok(mul.into())
+                Ok(self.closest_to_zero(sqrt)?.into())
+            }
+        }
+    }
+
+    fn sqrt_or_zero(&mut self, a: Self::VmType) -> eyre::Result<Self::VmType> {
+        match a {
+            Rep3VmType::Public(a) => Ok(self.plain.sqrt_or_zero(a)?.into()),
+            Rep3VmType::Arithmetic(a) => {
+                // The protocol must not get a zero: it gets a one instead, of which the
+                // root is dropped again
+                let is_zero = arithmetic::eq_public(a, F::zero(), self.net, &mut self.state)?;
+                let not_zero = arithmetic::add(a, is_zero);
+                let sqrt = arithmetic::sqrt_or_zero(not_zero, self.net, &mut self.state)?;
+                let keep = arithmetic::sub_public_by_shared(F::one(), is_zero, self.id);
+                let sqrt = arithmetic::mul(sqrt, keep, self.net, &mut self.state)?;
+                Ok(self.closest_to_zero(sqrt)?.into())
             }
         }
     }

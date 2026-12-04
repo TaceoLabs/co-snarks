@@ -145,6 +145,13 @@ impl<F: PrimeField, N: Network> BrilligDriver<F> for ShamirBrilligDriver<'_, F, 
         Ok(None)
     }
 
+    fn open_condition(&mut self, cond: Self::BrilligType) -> eyre::Result<bool> {
+        // Shamir has no shared boolean values
+        Self::try_into_bool(cond).map_err(|_| {
+            eyre::eyre!("the condition is a non bool value: SHAMIR has no bool values atm...")
+        })
+    }
+
     fn dummy(&mut self, other: &Self::BrilligType) -> Self::BrilligType {
         match other {
             // A public value has to be equal for all parties, so it must not be sampled locally

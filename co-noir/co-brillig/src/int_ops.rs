@@ -1,5 +1,5 @@
 use ark_ff::PrimeField;
-use brillig::{BinaryIntOp, IntegerBitSize, MemoryAddress};
+use brillig::{BinaryIntOp, BitSize, IntegerBitSize, MemoryAddress};
 use eyre::Context;
 
 use crate::{CoBrilligVM, mpc::BrilligDriver};
@@ -28,7 +28,7 @@ where
             .memory
             .try_read_int(lhs, bit_size)
             .context("while getting lhs int for int binary op")?;
-        let mut rhs = self
+        let rhs = self
             .memory
             .try_read_int(rhs, rhs_bit_size)
             .context("while getting rhs for int binary op")?;
@@ -38,12 +38,7 @@ where
             BinaryIntOp::Sub => self.driver.sub(lhs, rhs),
             BinaryIntOp::Mul => self.driver.mul(lhs, rhs),
             BinaryIntOp::Div => {
-                if let Some(cond) = self.shared_ctx.as_ref() {
-                    tracing::debug!(
-                        "we are in shared context and and maybe need to prevent from div by zero"
-                    );
-                    rhs = self.driver.cmux(cond.clone(), rhs, T::public_one())?;
-                }
+                let rhs = self.guard_divisor(rhs, BitSize::Integer(rhs_bit_size))?;
                 self.driver.div(lhs, rhs)
             }
             BinaryIntOp::Equals => self.driver.eq(lhs, rhs),

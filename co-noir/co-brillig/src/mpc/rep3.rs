@@ -404,6 +404,17 @@ impl<F: FieldUint, N: Network> BrilligDriver<F> for Rep3BrilligDriver<'_, F, N> 
         }
     }
 
+    fn open_condition(&mut self, cond: Self::BrilligType) -> eyre::Result<bool> {
+        match cond {
+            Rep3BrilligType::Public(Public::Int(cond, IntegerBitSize::U1)) => Ok(cond != 0),
+            Rep3BrilligType::Shared(Shared::Ring1(cond)) => {
+                let opened = rep3_ring::arithmetic::open(cond, self.net)?;
+                Ok(opened.0.convert())
+            }
+            _ => eyre::bail!("the condition is a non bool value"),
+        }
+    }
+
     fn dummy(&mut self, other: &Self::BrilligType) -> Self::BrilligType {
         match other {
             // A public value has to be equal for all parties, so it must not be sampled locally

@@ -98,6 +98,10 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F>
         todo!()
     }
 
+    fn sqrt_or_zero(&mut self, a: Self::VmType) -> eyre::Result<Self::VmType> {
+        todo!()
+    }
+
     fn neg(&mut self, a: Self::VmType) -> eyre::Result<Self::VmType> {
         todo!()
     }

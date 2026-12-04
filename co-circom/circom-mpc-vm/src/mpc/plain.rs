@@ -90,10 +90,14 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWit
     }
 
     fn div(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
-        Ok(a / b)
+        let b_inv = b.inverse().ok_or_else(|| eyre!("division by zero"))?;
+        Ok(a * b_inv)
     }
 
     fn int_div(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
+        if b.is_zero() {
+            eyre::bail!("integer division by zero");
+        }
         let lhs = a.to_uint();
         let rhs = b.to_uint();
         Ok(F::from_uint_reduced(&(lhs / rhs)))
@@ -104,6 +108,9 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWit
     }
 
     fn modulo(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
+        if b.is_zero() {
+            eyre::bail!("modulo by zero");
+        }
         let a = a.to_uint();
         let b = b.to_uint();
         Ok(F::from_uint_reduced(&(a % b)))
@@ -117,6 +124,14 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWit
             Ok(-sqrt)
         } else {
             Ok(sqrt)
+        }
+    }
+
+    fn sqrt_or_zero(&mut self, a: Self::VmType) -> Result<Self::VmType> {
+        match a.sqrt() {
+            Some(sqrt) if self.is_negative(sqrt) => Ok(-sqrt),
+            Some(sqrt) => Ok(sqrt),
+            None => Ok(F::zero()),
         }
     }
 

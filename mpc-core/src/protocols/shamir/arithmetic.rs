@@ -138,7 +138,8 @@ pub fn div_public_by_shared<F: PrimeField, N: Network>(
     Ok(mul_public(inv(shared, net, state)?, public))
 }
 
-/// Computes the inverse of a shared field element
+/// Computes the inverse of a shared field element. Fails if the value is zero, which
+/// reveals that it is.
 pub fn inv<F: PrimeField, N: Network>(
     a: ShamirShare<F>,
     net: &N,
@@ -153,7 +154,8 @@ pub fn inv<F: PrimeField, N: Network>(
     Ok(r * y_inv)
 }
 
-/// Computes the inverse of a vector of shared field elements
+/// Computes the inverse of a vector of shared field elements. Fails if one of them is
+/// zero, which reveals that one is.
 pub fn inv_vec<F: PrimeField, N: Network>(
     a: &[ShamirShare<F>],
     net: &N,
@@ -189,7 +191,8 @@ pub fn is_zero<F: PrimeField, N: Network>(
 /// Computes a square root of a shared value: either of the two, the caller picks the
 /// sign. Fails if the value is not a square.
 ///
-/// Reveals whether the value is zero and whether it is a square.
+/// Reveals whether the value is zero and whether it is a square; [`sqrt_or_zero`]
+/// reveals neither.
 pub fn sqrt<F: PrimeField, N: Network>(
     a: ShamirShare<F>,
     net: &N,
@@ -207,6 +210,60 @@ pub fn sqrt<F: PrimeField, N: Network>(
         eyre::bail!("During execution of square root in MPC: cannot compute inverse of zero");
     };
     Ok(r_inv * (inverse * root))
+}
+
+/// Computes a square root of a shared value which is not zero: either of the two, the
+/// caller picks the sign. The result is zero if the value is not a square.
+///
+/// Unlike [`sqrt`], this reveals nothing about the value and does not fail for a value
+/// which is not a square. The value must not be zero: that would be revealed, as a
+/// failure.
+///
+/// The value is multiplied by `n^b` for a non-square `n` and a random bit `b`, and by the
+/// square of a random `r`. That product is opened: it is uniformly random among the values
+/// which are not zero, a square or not with the bit. It or its product with `n` is a
+/// square, of which the root is taken in public, and from the two the bit tells whether
+/// the value is a square.
+pub fn sqrt_or_zero<F: PrimeField, N: Network>(
+    a: ShamirShare<F>,
+    net: &N,
+    state: &mut ShamirState<F>,
+) -> eyre::Result<ShamirShare<F>> {
+    // Its order is the largest power of two which divides p - 1, so it has no square
+    // root: the order of that would be twice as large
+    let non_square = F::TWO_ADIC_ROOT_OF_UNITY;
+    let r = state.rand(net)?;
+    let r_inv = state.rand(net)?;
+    let bit = super::bits::random_bits(1, net, state)?[0];
+
+    // n^b = 1 + b (n - 1)
+    let mask = add_public(mul_public(bit, non_square - F::one()), F::one());
+    let products = mul_vec(&[r, a], &[r, mask], net, state)?;
+    // r^2 * a * n^b, and r * r_inv to invert r
+    let opened = mul_open_vec(&[products[0], r], &[products[1], r_inv], net, state)?;
+    let (y, y_inv) = (opened[0], opened[1]);
+    if y.is_zero() {
+        eyre::bail!("During execution of square root in MPC: the value or the mask is zero");
+    }
+    let Some(y_inv) = y_inv.inverse() else {
+        eyre::bail!("During execution of square root in MPC: cannot compute inverse of zero");
+    };
+
+    // The public root times 1 / r is a root of the value if the value is a square, up
+    // to the factor which is selected with it
+    let (root, select) = match y.sqrt() {
+        // The bit is not set if the value is a square, and y = r^2 * a then
+        Some(root) => (root, add_public(neg(bit), F::one())),
+        // The bit is set if the value is a square, and y * n = r^2 * a * n^2 then
+        None => {
+            let root = (y * non_square)
+                .sqrt()
+                .expect("the product of two non-squares is a square");
+            let n_inv = non_square.inverse().expect("a non-square is not zero");
+            (root, mul_public(bit, n_inv))
+        }
+    };
+    mul(r_inv * (y_inv * root), select, net, state)
 }
 
 /// Performs a pow operation using a shared value as base and a public value as exponent.

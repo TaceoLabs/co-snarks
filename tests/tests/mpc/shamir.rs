@@ -2105,6 +2105,37 @@ mod field_functions {
         assert!(failed);
     }
 
+    // Several runs each, as the mask takes one of two paths with a random bit
+    #[test]
+    fn shamir_sqrt_or_zero() {
+        let mut rng = rand::thread_rng();
+        for (num_parties, threshold) in [(3, 1), (5, 2)] {
+            for _ in 0..8 {
+                let root = Fr::rand(&mut rng);
+                let opened = run(num_parties, threshold, &[root.square()], |v, net, state| {
+                    let root = arithmetic::sqrt_or_zero(v[0], net, state).unwrap();
+                    arithmetic::open(root, net, state).unwrap()
+                });
+                assert!(opened == root || opened == -root);
+            }
+        }
+    }
+
+    #[test]
+    fn shamir_sqrt_or_zero_of_a_non_square_is_zero() {
+        let mut rng = rand::thread_rng();
+        for _ in 0..8 {
+            let non_square = std::iter::repeat_with(|| Fr::rand(&mut rng))
+                .find(|value| value.sqrt().is_none())
+                .unwrap();
+            let opened = run(3, 1, &[non_square], |v, net, state| {
+                let root = arithmetic::sqrt_or_zero(v[0], net, state).unwrap();
+                arithmetic::open(root, net, state).unwrap()
+            });
+            assert!(opened.is_zero());
+        }
+    }
+
     #[test]
     fn shamir_pow_public() {
         let mut rng = rand::thread_rng();

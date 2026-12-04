@@ -1,5 +1,5 @@
 use ark_ff::PrimeField;
-use brillig::{BinaryFieldOp, MemoryAddress};
+use brillig::{BinaryFieldOp, BitSize, MemoryAddress};
 
 use crate::{CoBrilligVM, mpc::BrilligDriver};
 
@@ -37,19 +37,14 @@ where
         //     }
         // };
         let lhs = self.memory.try_read_field(lhs)?;
-        let mut rhs = self.memory.try_read_field(rhs)?;
+        let rhs = self.memory.try_read_field(rhs)?;
         let result = match op {
             // Perform addition, subtraction, multiplication, and division based on the BinaryOp variant.
             BinaryFieldOp::Add => self.driver.add(lhs, rhs),
             BinaryFieldOp::Sub => self.driver.sub(lhs, rhs),
             BinaryFieldOp::Mul => self.driver.mul(lhs, rhs),
             BinaryFieldOp::Div | BinaryFieldOp::IntegerDiv => {
-                if let Some(cond) = self.shared_ctx.as_ref() {
-                    tracing::debug!(
-                        "we are in shared context and and maybe need to prevent from div by zero"
-                    );
-                    rhs = self.driver.cmux(cond.clone(), rhs, T::public_one())?;
-                }
+                let rhs = self.guard_divisor(rhs, BitSize::Field)?;
                 if matches!(op, BinaryFieldOp::Div) {
                     self.driver.div(lhs, rhs)
                 } else {

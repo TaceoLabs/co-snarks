@@ -174,6 +174,10 @@ impl<F: PrimeField> BrilligDriver<F> for PlainBrilligDriver<F> {
         Ok(None)
     }
 
+    fn open_condition(&mut self, cond: Self::BrilligType) -> eyre::Result<bool> {
+        Self::try_into_bool(cond).map_err(|_| eyre::eyre!("the condition is a non bool value"))
+    }
+
     fn dummy(&mut self, other: &Self::BrilligType) -> Self::BrilligType {
         let mut rng = rand::thread_rng();
         match other {

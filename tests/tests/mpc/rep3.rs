@@ -527,6 +527,46 @@ mod field_share {
         assert!(is_result == x_ || is_result == -x_);
     }
 
+    fn sqrt_or_zero(x: ark_bn254::Fr) -> ark_bn254::Fr {
+        let nets = LocalNetwork::new_3_parties();
+        let x_shares = rep3::share_field_element(x, &mut thread_rng());
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        let (tx3, rx3) = mpsc::channel();
+        for (net, tx, x) in izip!(nets, [tx1, tx2, tx3], x_shares,) {
+            std::thread::spawn(move || {
+                let mut state = Rep3State::new(&net, A2BType::default()).unwrap();
+                tx.send(arithmetic::sqrt_or_zero(x, &net, &mut state).unwrap())
+            });
+        }
+        let result1 = rx1.recv().unwrap();
+        let result2 = rx2.recv().unwrap();
+        let result3 = rx3.recv().unwrap();
+        rep3::combine_field_element(result1, result2, result3)
+    }
+
+    // Several runs each, as the mask takes one of two paths with a random bit
+    #[test]
+    fn rep3_sqrt_or_zero() {
+        let mut rng = thread_rng();
+        for _ in 0..8 {
+            let x_ = ark_bn254::Fr::rand(&mut rng);
+            let is_result = sqrt_or_zero(x_.square());
+            assert!(is_result == x_ || is_result == -x_);
+        }
+    }
+
+    #[test]
+    fn rep3_sqrt_or_zero_of_a_non_square_is_zero() {
+        let mut rng = thread_rng();
+        for _ in 0..8 {
+            let non_square = std::iter::repeat_with(|| ark_bn254::Fr::rand(&mut rng))
+                .find(|value| value.sqrt().is_none())
+                .unwrap();
+            assert!(sqrt_or_zero(non_square).is_zero());
+        }
+    }
+
     #[test]
     fn rep3_bit_inject() {
         let nets = LocalNetwork::new_3_parties();

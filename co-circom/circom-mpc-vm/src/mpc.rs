@@ -29,19 +29,32 @@ pub trait VmCircomWitnessExtension<F: PrimeField> {
     fn mul(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType>;
 
     /// Divide the VM-type a by the VM-type b: c = a / b. In finite fields, this is equivalent to multiplying a by the inverse of b.
+    ///
+    /// Fails if b is zero. For a secret-shared b this reveals that it is zero.
     fn div(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType>;
 
     /// Integer division of the VM-type a by the VM-type b: c = a \ b.
+    ///
+    /// Fails if b is public and zero. For a secret-shared b which is zero, this either fails, which reveals that it is zero, or gives an unspecified result, depending on the protocol.
     fn int_div(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType>;
 
     /// Compute c = a ^ b, where a and b ar VM-types.
     fn pow(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType>;
 
     /// Compute the modulo of the VM-type a by the VM-type b: c = a % b.
+    ///
+    /// Fails if b is public and zero. For a secret-shared b which is zero, this either fails, which reveals that it is zero, or gives an unspecified result, depending on the protocol.
     fn modulo(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType>;
 
     /// Compute the square root of the VM-type a: c = sqrt(a).
+    ///
+    /// Fails if a is not a square. For a secret-shared a this reveals whether it is zero and, by failing, that it is not a square.
     fn sqrt(&mut self, a: Self::VmType) -> Result<Self::VmType>;
+
+    /// Compute the square root of the VM-type a, or zero if a is not a square.
+    ///
+    /// Unlike [`Self::sqrt`], this does not fail and reveals nothing about a secret-shared a, at a higher cost. It is used for a square root in a branch on a secret-shared condition, where a failure would reveal whether the branch is taken.
+    fn sqrt_or_zero(&mut self, a: Self::VmType) -> Result<Self::VmType>;
 
     /// Compute the negation of the VM-type a: c = -a.
     fn neg(&mut self, a: Self::VmType) -> Result<Self::VmType>;
