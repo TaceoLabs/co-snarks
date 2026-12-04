@@ -415,7 +415,7 @@ impl<'a, F: PrimeField + FieldUint, N: Network> NoirWitnessExtensionProtocol<F>
             }
             (ShamirAcvmType::Public(public), ShamirAcvmType::Shared(shared))
             | (ShamirAcvmType::Shared(shared), ShamirAcvmType::Public(public)) => {
-                ShamirAcvmType::Shared(arithmetic::mul_public(shared, public))
+                ShamirAcvmType::Shared(arithmetic::mul_public(shared, public * c))
             }
             (ShamirAcvmType::Shared(lhs), ShamirAcvmType::Shared(rhs)) => {
                 let shared_mul = arithmetic::mul(lhs, rhs, self.net, &mut self.state)?;
@@ -1261,5 +1261,42 @@ impl<'a, F: PrimeField + FieldUint, N: Network> NoirWitnessExtensionProtocol<F>
         _input: &Self::OtherAcvmType<C>,
     ) -> eyre::Result<[Self::AcvmType; NUM_LIMBS]> {
         panic!("functionality other_acvm_type_to_acvm_type_limbs not feasible for Shamir")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpc_core::protocols::shamir::{self, ShamirPreprocessing};
+    use mpc_net::local::LocalNetwork;
+
+    type F = ark_bn254::Fr;
+
+    #[test]
+    fn solve_mul_term_applies_coefficient_to_mixed_terms() {
+        let (c, x, y) = (F::from(2u64), F::from(5u64), F::from(3u64));
+        let shares = shamir::share_field_element(x, 1, 3, &mut rand::thread_rng());
+        let threads = LocalNetwork::new(3)
+            .into_iter()
+            .zip(shares)
+            .map(|(net, share)| {
+                std::thread::spawn(move || {
+                    let preprocessing = ShamirPreprocessing::new(3, 1, 0, &net).unwrap();
+                    let mut driver = ShamirAcvmSolver::new(&net, ShamirState::from(preprocessing));
+                    let (x, y) = (ShamirAcvmType::Shared(share), ShamirAcvmType::Public(y));
+                    [(x.clone(), y.clone()), (y, x)].map(|(lhs, rhs)| {
+                        let ShamirAcvmType::Shared(res) =
+                            driver.solve_mul_term(c, lhs, rhs).unwrap()
+                        else {
+                            unreachable!("the product must be shared")
+                        };
+                        driver.open_many(&[res]).unwrap()[0]
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), [c * x * y; 2]);
+        }
     }
 }
