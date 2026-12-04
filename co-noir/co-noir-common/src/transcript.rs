@@ -307,7 +307,7 @@ where
         let res = if x.is_zero() && y.is_zero() {
             P::Affine::zero()
         } else {
-            P::g1_affine_from_xy(x, y)
+            P::g1_affine_from_xy(x, y)?
         };
 
         Ok(res)

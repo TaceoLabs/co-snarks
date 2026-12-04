@@ -69,9 +69,9 @@ impl<P: HonkCurve<TranscriptFieldType>> SerializeP<P> {
         let second = SerializeF::<P::BaseField>::read_field_element(buf, offset)?;
 
         Ok(if read_x_first {
-            P::g1_affine_from_xy(first, second)
+            P::g1_affine_from_xy(first, second)?
         } else {
-            P::g1_affine_from_xy(second, first)
+            P::g1_affine_from_xy(second, first)?
         })
     }
 }
