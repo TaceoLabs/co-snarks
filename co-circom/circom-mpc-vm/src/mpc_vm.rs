@@ -639,8 +639,12 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                     self.push_field(protocol.pow(lhs, rhs)?);
                 }
                 op_codes::MpcOpCode::Mod => {
-                    let rhs = self.pop_field();
+                    let mut rhs = self.pop_field();
                     let lhs = self.pop_field();
+                    if self.if_stack.is_shared() {
+                        let cond = self.if_stack.get_shared_condition();
+                        rhs = protocol.cmux(cond, rhs, protocol.public_one())?;
+                    }
                     self.push_field(protocol.modulo(lhs, rhs)?);
                 }
 
@@ -649,8 +653,12 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                     self.push_field(protocol.neg(x)?);
                 }
                 op_codes::MpcOpCode::IntDiv => {
-                    let rhs = self.pop_field();
+                    let mut rhs = self.pop_field();
                     let lhs = self.pop_field();
+                    if self.if_stack.is_shared() {
+                        let cond = self.if_stack.get_shared_condition();
+                        rhs = protocol.cmux(cond, rhs, protocol.public_one())?;
+                    }
                     self.push_field(protocol.int_div(lhs, rhs)?);
                 }
                 op_codes::MpcOpCode::Lt => {
