@@ -1575,10 +1575,10 @@ impl<'a, F: PrimeField + FieldUint, N: Network> NoirWitnessExtensionProtocol<F>
                 Ok(arithmetic::lt_public(b, a, self.net, &mut self.state)?.into())
             }
             (Rep3AcvmType::Shared(a), Rep3AcvmType::Public(b)) => {
-                Ok(arithmetic::ge_public(a, b, self.net, &mut self.state)?.into())
+                Ok(arithmetic::gt_public(a, b, self.net, &mut self.state)?.into())
             }
             (Rep3AcvmType::Shared(a), Rep3AcvmType::Shared(b)) => {
-                Ok(arithmetic::ge(a, b, self.net, &mut self.state)?.into())
+                Ok(arithmetic::gt(a, b, self.net, &mut self.state)?.into())
             }
         }
     }
@@ -2932,6 +2932,43 @@ mod tests {
                 _ => unreachable!("the parties have different types"),
             };
             assert_eq!(opened, lhs - rhs, "combination {i}");
+        }
+    }
+
+    #[test]
+    fn gt_is_strict() {
+        let mut rng = rand::thread_rng();
+        let values = [4u64, 5, 6].map(F::from);
+        let shares = values.map(|v| rep3::share_field_element(v, &mut rng));
+        let b = F::from(5u64);
+        let threads = LocalNetwork::new_3_parties()
+            .into_iter()
+            .enumerate()
+            .map(|(i, net)| {
+                std::thread::spawn(move || {
+                    let mut driver = Rep3AcvmSolver::<F, _>::new(&net, A2BType::default()).unwrap();
+                    let b_shared = Rep3AcvmType::Shared(shares[1][i]);
+                    let mut results = Vec::new();
+                    for share in shares {
+                        let a = Rep3AcvmType::Shared(share[i]);
+                        for (lhs, rhs) in [
+                            (a.clone(), Rep3AcvmType::Public(b)),
+                            (a.clone(), b_shared.clone()),
+                            (Rep3AcvmType::Public(b), a),
+                        ] {
+                            let Rep3AcvmType::Shared(res) = driver.gt(lhs, rhs).unwrap() else {
+                                unreachable!("the result must be shared")
+                            };
+                            results.push(res);
+                        }
+                    }
+                    driver.open_many(&results).unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        let expected = [0u64, 0, 1, 0, 0, 0, 1, 1, 0].map(F::from);
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), expected);
         }
     }
 }
