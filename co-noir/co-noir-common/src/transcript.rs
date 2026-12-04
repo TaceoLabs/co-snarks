@@ -251,6 +251,11 @@ where
         self.send_to_verifier(label, &elements);
     }
 
+    /// Returns true if the verifier has read all elements of the proof.
+    pub fn is_fully_read(&self) -> bool {
+        self.num_frs_read == self.proof_data.len()
+    }
+
     fn receive_n_from_prover(
         &mut self,
         label: String,
