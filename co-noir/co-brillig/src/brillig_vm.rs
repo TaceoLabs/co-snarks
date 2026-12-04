@@ -495,6 +495,40 @@ where
         Ok(())
     }
 
+    /// Guards the divisor of a division, which has the provided bit size, such that the division only fails if it is executed: the call has no shared predicate and is in no branch of a shared if, or they hold.
+    ///
+    /// - A shared divisor is replaced by one if the division is not executed.
+    /// - A public divisor of zero fails if the division is executed, so whether it is executed is opened, which a failure reveals in any case. If it is not, the divisor is one.
+    /// - Any other public divisor does not fail. It stays public, and so does the quotient of two public values.
+    pub(crate) fn guard_divisor(
+        &mut self,
+        divisor: T::BrilligType,
+        bit_size: BitSize,
+    ) -> eyre::Result<T::BrilligType> {
+        let Some(cond) = self.shared_ctx.clone() else {
+            return Ok(divisor);
+        };
+        // The one has the type of the divisor, as the operations on it need matching types
+        let one = T::public_value(F::one(), bit_size);
+        if !T::is_public(divisor.clone()) {
+            tracing::debug!(
+                "we are in shared context and and maybe need to prevent from div by zero"
+            );
+            return self.driver.cmux(cond, divisor, one);
+        }
+        let zero = T::public_value(F::zero(), bit_size);
+        let is_zero = self.driver.eq(divisor.clone(), zero)?;
+        match T::try_into_bool(is_zero) {
+            Ok(false) => return Ok(divisor),
+            Ok(true) => {}
+            Err(_) => eyre::bail!("comparing two public values must be public"),
+        }
+        if self.driver.open_condition(cond)? {
+            eyre::bail!("division by zero");
+        }
+        Ok(one)
+    }
+
     fn fork_universe(&mut self, condition: T::BrilligType) -> eyre::Result<(Self, Self)> {
         // The branches are executed if their condition holds and, if the call has a shared predicate, the predicate holds
         let (truthy_ctx, falsy_ctx) = match self.shared_ctx.clone() {
@@ -547,11 +581,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mpc::{Rep3BrilligDriver, Rep3BrilligType, rep3::Shared};
+    use crate::mpc::{PlainBrilligType, Rep3BrilligDriver, Rep3BrilligType, rep3::Shared};
     use ark_bn254::Fr;
-    use brillig::{BinaryFieldOp, IntegerBitSize};
+    use brillig::{BinaryFieldOp, BinaryIntOp, IntegerBitSize};
     use mpc_core::protocols::rep3::{self, Rep3State, conversion::A2BType};
+    use mpc_core::protocols::rep3_ring::{self, ring::ring_impl::RingElement};
     use mpc_net::local::LocalNetwork;
+    use num_bigint::BigUint;
 
     fn address(address: u32) -> MemoryAddress {
         MemoryAddress::Direct(address)
@@ -632,26 +668,63 @@ mod tests {
         function(3, body, 4)
     }
 
-    /// Executes the function with the shared arguments with three parties, optionally with a shared predicate, and returns the opened result.
-    fn run(
+    /// An argument of a function in the tests, which is a field element or a `u64`.
+    #[derive(Clone, Copy)]
+    enum Arg {
+        Shared(u64),
+        Public(u64),
+    }
+    use Arg::{Public as P, Shared as S};
+
+    /// The result of a function in the tests, which says whether the parties got a shared or a public value.
+    #[derive(Debug, PartialEq)]
+    enum Res {
+        Shared(u64),
+        Public(u64),
+    }
+
+    /// Executes the function with three parties, optionally with a shared predicate, and returns the opened result.
+    ///
+    /// The arguments are field elements, or `u64`s if `ints` is set.
+    fn run_args(
         function: BrilligBytecode<GenericFieldElement<Fr>>,
-        args: &[u64],
+        args: &[Arg],
+        ints: bool,
         predicate: Option<u64>,
-    ) -> eyre::Result<Fr> {
+    ) -> eyre::Result<Res> {
         let mut rng = rand::thread_rng();
-        let mut share = |value: u64| rep3::share_field_element(Fr::from(value), &mut rng);
-        let args = args.iter().map(|arg| share(*arg)).collect::<Vec<_>>();
-        let predicate = predicate.map(&mut share);
+        let predicate = predicate.map(|p| rep3::share_field_element(Fr::from(p), &mut rng));
+        // The arguments of each party
+        let mut calldata = [(); 3].map(|_| Vec::with_capacity(args.len()));
+        for arg in args {
+            let values: [Rep3BrilligType<Fr>; 3] = match (*arg, ints) {
+                (Arg::Shared(value), false) => rep3::share_field_element(Fr::from(value), &mut rng)
+                    .map(Rep3BrilligType::shared_field),
+                (Arg::Shared(value), true) => {
+                    rep3_ring::share_ring_element(RingElement(value), &mut rng)
+                        .map(Rep3BrilligType::shared_u64)
+                }
+                (Arg::Public(value), false) => {
+                    [(); 3].map(|_| Rep3BrilligType::public_field(Fr::from(value)))
+                }
+                (Arg::Public(value), true) => [(); 3].map(|_| {
+                    Rep3BrilligType::Public(PlainBrilligType::Int(
+                        value.into(),
+                        IntegerBitSize::U64,
+                    ))
+                }),
+            };
+            for (calldata, value) in calldata.iter_mut().zip(values) {
+                calldata.push(value);
+            }
+        }
 
         let threads = LocalNetwork::new_3_parties()
             .into_iter()
+            .zip(calldata)
             .enumerate()
-            .map(|(i, net)| {
+            .map(|(i, (net, calldata))| {
                 let function = function.clone();
-                let calldata = args
-                    .iter()
-                    .map(|arg| Rep3BrilligType::shared_field(arg[i]))
-                    .collect();
                 std::thread::spawn(move || {
                     let state = Rep3State::new(&net, A2BType::default())?;
                     let driver = Rep3BrilligDriver::<Fr, _>::new(&net, state);
@@ -665,21 +738,91 @@ mod tests {
                         )?,
                         None => vm.run(&id, calldata)?,
                     };
-                    let CoBrilligResult::Success(success) = result else {
+                    let CoBrilligResult::Success(mut success) = result else {
                         eyre::bail!("the function failed");
                     };
-                    match success.unconstrained_witnesses.as_slice() {
-                        [Rep3BrilligType::Shared(Shared::Field(share))] => Ok(*share),
-                        _ => eyre::bail!("expected one shared field element"),
-                    }
+                    eyre::ensure!(success.unconstrained_witnesses.len() == 1);
+                    Ok(success.unconstrained_witnesses.remove(0))
                 })
             })
             .collect::<Vec<_>>();
-        let shares = threads
+        let results = threads
             .into_iter()
             .map(|thread| thread.join().unwrap())
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rep3::combine_field_element(shares[0], shares[1], shares[2]))
+        let to_u64 = |value: Fr| u64::try_from(BigUint::from(value)).unwrap();
+        match results.as_slice() {
+            [
+                Rep3BrilligType::Shared(Shared::Field(a)),
+                Rep3BrilligType::Shared(Shared::Field(b)),
+                Rep3BrilligType::Shared(Shared::Field(c)),
+            ] => Ok(Res::Shared(to_u64(rep3::combine_field_element(*a, *b, *c)))),
+            [
+                Rep3BrilligType::Shared(Shared::Ring64(a)),
+                Rep3BrilligType::Shared(Shared::Ring64(b)),
+                Rep3BrilligType::Shared(Shared::Ring64(c)),
+            ] => Ok(Res::Shared(rep3_ring::combine_ring_element(*a, *b, *c).0)),
+            [
+                Rep3BrilligType::Public(a),
+                Rep3BrilligType::Public(b),
+                Rep3BrilligType::Public(c),
+            ] => {
+                assert!(a == b && b == c, "the public results differ");
+                match a {
+                    PlainBrilligType::Field(value) => Ok(Res::Public(to_u64(*value))),
+                    PlainBrilligType::Int(value, IntegerBitSize::U64) => {
+                        Ok(Res::Public(u64::try_from(*value).unwrap()))
+                    }
+                    _ => eyre::bail!("expected a field element or a u64"),
+                }
+            }
+            _ => eyre::bail!("expected one field element or u64 of the same kind for all parties"),
+        }
+    }
+
+    /// Executes the function with the shared field arguments with three parties, optionally with a shared predicate, and returns the opened result.
+    fn run(
+        function: BrilligBytecode<GenericFieldElement<Fr>>,
+        args: &[u64],
+        predicate: Option<u64>,
+    ) -> eyre::Result<Fr> {
+        let args = args.iter().map(|arg| Arg::Shared(*arg)).collect::<Vec<_>>();
+        match run_args(function, &args, false, predicate)? {
+            Res::Shared(result) => Ok(Fr::from(result)),
+            Res::Public(_) => eyre::bail!("expected a shared field element"),
+        }
+    }
+
+    /// The three kinds of division: of field elements, of field elements as integers, and of `u64`s.
+    #[derive(Clone, Copy, Debug)]
+    enum Division {
+        Field,
+        FieldInt,
+        U64,
+    }
+
+    const DIVISIONS: [Division; 3] = [Division::Field, Division::FieldInt, Division::U64];
+
+    /// Returns the quotient of the two arguments for the kind of division, optionally with a shared predicate.
+    fn divide_args(
+        division: Division,
+        a: Arg,
+        b: Arg,
+        predicate: Option<u64>,
+    ) -> eyre::Result<Res> {
+        let op = match division {
+            Division::Field => field_op(BinaryFieldOp::Div, 0, 1, 2),
+            Division::FieldInt => field_op(BinaryFieldOp::IntegerDiv, 0, 1, 2),
+            Division::U64 => BrilligOpcode::BinaryIntOp {
+                destination: address(2),
+                op: BinaryIntOp::Div,
+                bit_size: IntegerBitSize::U64,
+                lhs: address(0),
+                rhs: address(1),
+            },
+        };
+        let ints = matches!(division, Division::U64);
+        run_args(function(2, vec![op], 2), &[a, b], ints, predicate)
     }
 
     fn divide(a: u64, b: u64, predicate: Option<u64>) -> eyre::Result<Fr> {
@@ -716,5 +859,52 @@ mod tests {
         // With a false predicate no division fails, not even the one in the taken branch
         run(f(), &[6, 3, 0], Some(0)).unwrap();
         run(f(), &[0, 0, 2], Some(0)).unwrap();
+    }
+
+    // A shared divisor is replaced by one if the predicate is false, for all kinds of division
+    #[test]
+    fn division_by_shared_divisor_with_shared_predicate() {
+        for division in DIVISIONS {
+            for a in [S(6), P(6)] {
+                let divide = |b, predicate| divide_args(division, a, S(b), predicate);
+                assert_eq!(divide(3, None).unwrap(), Res::Shared(2), "{division:?}");
+                assert_eq!(divide(3, Some(1)).unwrap(), Res::Shared(2), "{division:?}");
+                divide(3, Some(0)).unwrap();
+                divide(0, Some(0)).unwrap();
+            }
+        }
+    }
+
+    // A public divisor that is not zero cannot fail, so it is not guarded: the division by it is as without a predicate, and the quotient of public values stays public
+    #[test]
+    fn division_by_public_divisor_with_shared_predicate() {
+        for division in DIVISIONS {
+            for predicate in [None, Some(1), Some(0)] {
+                assert_eq!(
+                    divide_args(division, S(6), P(3), predicate).unwrap(),
+                    Res::Shared(2),
+                    "{division:?}"
+                );
+                assert_eq!(
+                    divide_args(division, P(6), P(3), predicate).unwrap(),
+                    Res::Public(2),
+                    "{division:?}"
+                );
+            }
+        }
+    }
+
+    // A public divisor of zero fails if and only if the predicate is true
+    #[test]
+    fn division_by_public_zero_with_shared_predicate() {
+        for division in DIVISIONS {
+            for a in [S(6), P(6)] {
+                assert!(
+                    divide_args(division, a, P(0), Some(1)).is_err(),
+                    "{division:?}"
+                );
+                divide_args(division, a, P(0), Some(0)).unwrap();
+            }
+        }
     }
 }

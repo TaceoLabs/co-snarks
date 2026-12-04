@@ -306,6 +306,36 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
         self.index_stack.pop()
     }
 
+    /// The divisor of an integer division or a modulo operation in a branch on a shared
+    /// condition.
+    ///
+    /// Both branches of such an `if` are executed, so a division by zero must only fail
+    /// if its branch is taken:
+    /// - A shared divisor is replaced by one in the branch which is not taken, as it is
+    ///   for a division in the field.
+    /// - A public divisor of zero fails in either branch, so whether the branch is taken
+    ///   is opened, which a failure reveals in any case. If it is not, the divisor is one.
+    /// - Any other public divisor does not fail.
+    fn guard_divisor(&self, protocol: &mut C, divisor: C::VmType) -> Result<C::VmType> {
+        if !self.if_stack.is_shared() {
+            return Ok(divisor);
+        }
+        let cond = self.if_stack.get_shared_condition();
+        if protocol.is_shared(&divisor)? {
+            return protocol.cmux(cond, divisor, protocol.public_one());
+        }
+        if !protocol.is_zero(divisor.clone(), false)? {
+            return Ok(divisor);
+        }
+        if !protocol.is_zero(cond, true)? {
+            bail!(
+                "Division by zero during execution in component {}",
+                self.symbol
+            );
+        }
+        Ok(protocol.public_one())
+    }
+
     #[expect(dead_code)]
     fn debug_code_block(code_block: Arc<CodeBlock>) {
         for (idx, inst) in code_block.iter().enumerate() {
@@ -429,6 +459,7 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                             symbol,
                             protocol,
                             &self.field_stack.peek_stack_frame()[to_copy..],
+                            self.if_stack.is_shared(),
                         )?;
                         //TODO we need to perform a full ReturnFun here with shared returns and with arrays
                         //for time being we support only sqrt therefore just assert that and push on stack
@@ -628,6 +659,8 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                     let mut rhs = self.pop_field();
                     let lhs = self.pop_field();
                     if self.if_stack.is_shared() {
+                        // The division fails for a divisor of zero, which it must only if
+                        // the branch is taken: the divisor of the other branch is one
                         let cond = self.if_stack.get_shared_condition();
                         rhs = protocol.cmux(cond, rhs, protocol.public_one())?;
                     }
@@ -639,12 +672,9 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                     self.push_field(protocol.pow(lhs, rhs)?);
                 }
                 op_codes::MpcOpCode::Mod => {
-                    let mut rhs = self.pop_field();
+                    let rhs = self.pop_field();
                     let lhs = self.pop_field();
-                    if self.if_stack.is_shared() {
-                        let cond = self.if_stack.get_shared_condition();
-                        rhs = protocol.cmux(cond, rhs, protocol.public_one())?;
-                    }
+                    let rhs = self.guard_divisor(protocol, rhs)?;
                     self.push_field(protocol.modulo(lhs, rhs)?);
                 }
 
@@ -653,12 +683,9 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
                     self.push_field(protocol.neg(x)?);
                 }
                 op_codes::MpcOpCode::IntDiv => {
-                    let mut rhs = self.pop_field();
+                    let rhs = self.pop_field();
                     let lhs = self.pop_field();
-                    if self.if_stack.is_shared() {
-                        let cond = self.if_stack.get_shared_condition();
-                        rhs = protocol.cmux(cond, rhs, protocol.public_one())?;
-                    }
+                    let rhs = self.guard_divisor(protocol, rhs)?;
                     self.push_field(protocol.int_div(lhs, rhs)?);
                 }
                 op_codes::MpcOpCode::Lt => {

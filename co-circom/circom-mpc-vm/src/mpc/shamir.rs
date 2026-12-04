@@ -264,6 +264,15 @@ impl<'a, F: PrimeField, N: Network> CircomShamirVmWitnessExtension<'a, F, N> {
 }
 
 impl<F: PrimeField + FieldUint, N: Network> CircomShamirVmWitnessExtension<'_, F, N> {
+    /// Of a square root and its negation, the one which is not negative in the order of
+    /// circom, as circomlib returns it: `2 * is_pos * sqrt - sqrt`.
+    fn closest_to_zero(&mut self, sqrt: ArithmeticShare<F>) -> eyre::Result<ShamirVmType<F>> {
+        let is_pos = self.ge(sqrt.into(), self.public_zero())?;
+        let mul = self.mul(is_pos, sqrt.into())?;
+        let double = self.add(mul.clone(), mul)?;
+        self.sub(double, sqrt.into())
+    }
+
     /// Shares the bit `a < b` in the order of circom, where the upper half of the field
     /// is negative. At least one of the values is shared.
     ///
@@ -411,12 +420,25 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
             ShamirVmType::Public(a) => Ok(self.plain.sqrt(a)?.into()),
             ShamirVmType::Arithmetic(a) => {
                 let sqrt = arithmetic::sqrt(a, self.net, &mut self.state)?;
-                // Correction to give the result closest to 0
-                // I.e., 2 * is_pos * sqrt - sqrt
-                let is_pos = self.ge(sqrt.into(), self.public_zero())?;
-                let mul = self.mul(is_pos, sqrt.into())?;
-                let double = self.add(mul.clone(), mul)?;
-                self.sub(double, sqrt.into())
+                self.closest_to_zero(sqrt)
+            }
+        }
+    }
+
+    fn sqrt_or_zero(&mut self, a: Self::VmType) -> eyre::Result<Self::VmType> {
+        match a {
+            ShamirVmType::Public(a) => Ok(self.plain.sqrt_or_zero(a)?.into()),
+            a @ ShamirVmType::Arithmetic(_) => {
+                // The protocol must not get a zero: it gets a one instead, of which the
+                // root is dropped again
+                let is_zero = self.eq(a.clone(), self.public_zero())?;
+                let not_zero = self.add(a, is_zero.clone())?;
+                let not_zero = self.to_share(not_zero)?;
+                let sqrt = arithmetic::sqrt_or_zero(not_zero, self.net, &mut self.state)?;
+                let keep = self.sub(self.public_one(), is_zero)?;
+                let sqrt = self.mul(sqrt.into(), keep)?;
+                let sqrt = self.to_share(sqrt)?;
+                self.closest_to_zero(sqrt)
             }
         }
     }

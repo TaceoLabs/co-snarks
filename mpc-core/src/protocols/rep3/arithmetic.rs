@@ -209,7 +209,8 @@ pub fn neg<F: PrimeField>(a: FieldShare<F>) -> FieldShare<F> {
     -a
 }
 
-/// Computes the inverse of a shared value.
+/// Computes the inverse of a shared value. Fails if the value is zero, which reveals
+/// that it is.
 pub fn inv<F: PrimeField, N: Network>(
     a: FieldShare<F>,
     net: &N,
@@ -226,7 +227,8 @@ pub fn inv<F: PrimeField, N: Network>(
     Ok(r * y_inv)
 }
 
-/// Computes the inverse of a vector of shared field elements
+/// Computes the inverse of a vector of shared field elements. Fails if one of them is
+/// zero, which reveals that one is.
 pub fn inv_vec<F: PrimeField, N: Network>(
     a: &[FieldShare<F>],
     net: &N,
@@ -357,7 +359,10 @@ pub fn rand<F: PrimeField>(state: &mut Rep3State) -> FieldShare<F> {
     FieldShare::new(a, b)
 }
 
-/// Computes the square root of a shared value.
+/// Computes the square root of a shared value. Fails if the value is not a square.
+///
+/// Reveals whether the value is zero and whether it is a square; [`sqrt_or_zero`]
+/// reveals neither.
 pub fn sqrt<F: PrimeField, N: Network>(
     share: FieldShare<F>,
     net: &N,
@@ -398,6 +403,61 @@ pub fn sqrt<F: PrimeField, N: Network>(
     let a_sqrt = r_squ_inv * y_sq;
 
     Ok(a_sqrt)
+}
+
+/// Computes a square root of a shared value which is not zero: either of the two, the
+/// caller picks the sign. The result is zero if the value is not a square.
+///
+/// Unlike [`sqrt`], this reveals nothing about the value and does not fail for a value
+/// which is not a square. The value must not be zero: that would be revealed, as a
+/// failure.
+///
+/// The value is multiplied by `n^b` for a non-square `n` and a random bit `b`, and by the
+/// square of a random `r`. That product is opened: it is uniformly random among the values
+/// which are not zero, a square or not with the bit. It or its product with `n` is a
+/// square, of which the root is taken in public, and from the two the bit tells whether
+/// the value is a square.
+pub fn sqrt_or_zero<F: PrimeField, N: Network>(
+    share: FieldShare<F>,
+    net: &N,
+    state: &mut Rep3State,
+) -> eyre::Result<FieldShare<F>> {
+    // Its order is the largest power of two which divides p - 1, so it has no square
+    // root: the order of that would be twice as large
+    let non_square = F::TWO_ADIC_ROOT_OF_UNITY;
+    let r = rand(state);
+    let r_inv = rand(state);
+    let bit = state.rngs.rand.random_elements::<bool>();
+    let bit = conversion::bit_inject_from_bits(bit, net, state)?;
+
+    // n^b = 1 + b (n - 1)
+    let mask = add_public(mul_public(bit, non_square - F::one()), F::one(), state.id);
+    let products = mul_vec(&[r, share], &[r, mask], net, state)?;
+    // r^2 * a * n^b, and r * r_inv to invert r
+    let opened = mul_open_vec(&[products[0], r], &[products[1], r_inv], net, state)?;
+    let (y, y_inv) = (opened[0], opened[1]);
+    if y.is_zero() {
+        eyre::bail!("During execution of square root in MPC: the value or the mask is zero");
+    }
+    let Some(y_inv) = y_inv.inverse() else {
+        eyre::bail!("During execution of square root in MPC: cannot compute inverse of zero");
+    };
+
+    // The public root times 1 / r is a root of the value if the value is a square, up
+    // to the factor which is selected with it
+    let (root, select) = match y.sqrt() {
+        // The bit is not set if the value is a square, and y = r^2 * a then
+        Some(root) => (root, sub_public_by_shared(F::one(), bit, state.id)),
+        // The bit is set if the value is a square, and y * n = r^2 * a * n^2 then
+        None => {
+            let root = (y * non_square)
+                .sqrt()
+                .expect("the product of two non-squares is a square");
+            let n_inv = non_square.inverse().expect("a non-square is not zero");
+            (root, mul_public(bit, n_inv))
+        }
+    };
+    mul(r_inv * (y_inv * root), select, net, state)
 }
 
 /// Performs a pow operation using a shared value as base and a public value as exponent.

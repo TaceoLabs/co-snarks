@@ -103,6 +103,11 @@ pub trait BrilligDriver<F: PrimeField>: Sized {
         predicate: Self::BrilligType,
     ) -> eyre::Result<Option<Self::BrilligType>>;
 
+    /// Opens a condition, as returned by [`Self::predicate_to_condition`] or derived from it, and returns whether it holds.
+    ///
+    /// This reveals the condition to all parties. It is only used where the execution fails if the condition holds, which reveals it in any case.
+    fn open_condition(&mut self, cond: Self::BrilligType) -> eyre::Result<bool>;
+
     /// Creates a dummy element with the same type as `other`. It replaces the results of a branch of a shared if that failed, which are not used if the other branch is taken.
     ///
     /// For a shared `other` this is a fresh random sharing. For a public `other` in an MPC driver it is `other` itself: a public value has to be equal for all parties, which is not the case for a locally sampled one, and using it together with shared values leads to inconsistent shares.

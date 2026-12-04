@@ -613,6 +613,10 @@ pub fn field_mod_power_2<F: FieldUint, N: Network>(
     state: &mut Rep3State,
     mod_bit: usize,
 ) -> eyre::Result<Rep3PrimeFieldShare<F>> {
+    // Modulo one; there is no chunk of zero bits to decompose into
+    if mod_bit == 0 {
+        return Ok(Rep3PrimeFieldShare::zero_share());
+    }
     let decomposed = decompose_arithmetic(input, net, state, mod_bit, mod_bit)?;
     debug_assert_eq!(decomposed.len(), 1);
     let res = decomposed[0];

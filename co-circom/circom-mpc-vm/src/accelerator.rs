@@ -5,10 +5,14 @@ use eyre::bail;
 
 use crate::mpc::VmCircomWitnessExtension;
 
+/// The arguments, and whether the call is in a branch on a secret-shared condition. Both
+/// branches of such an `if` are executed, so the function must then neither fail nor reveal
+/// anything because of its arguments.
 type AcceleratorFunction<F, C> = Box<
     dyn Fn(
             &mut C,
             &[<C as VmCircomWitnessExtension<F>>::VmType],
+            bool,
         ) -> eyre::Result<Vec<<C as VmCircomWitnessExtension<F>>::VmType>>
         + Send,
 >;
@@ -165,6 +169,16 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> MpcAccelerator<F, C> {
         name: String,
         fun: impl Fn(&mut C, &[C::VmType]) -> eyre::Result<Vec<C::VmType>> + Send + 'static,
     ) {
+        self.register_branch_aware_function(name, move |protocol, args, _| fun(protocol, args));
+    }
+
+    /// As [`Self::register_function`], for a function which is told whether it is called
+    /// in a branch on a secret-shared condition.
+    fn register_branch_aware_function(
+        &mut self,
+        name: String,
+        fun: impl Fn(&mut C, &[C::VmType], bool) -> eyre::Result<Vec<C::VmType>> + Send + 'static,
+    ) {
         self.registered_functions.insert(name, Box::new(fun));
     }
 
@@ -187,13 +201,24 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> MpcAccelerator<F, C> {
     }
 
     fn register_sqrt(&mut self) {
-        self.register_function("sqrt_0".to_owned(), |protocol, args| {
-            tracing::debug!("calling pre-defined sqrt accelerator");
-            if args.len() != 1 {
-                bail!("Calling SQRT accelerator with more than one argument!");
-            }
-            Ok(vec![protocol.sqrt(args[0].to_owned())?])
-        });
+        self.register_branch_aware_function(
+            "sqrt_0".to_owned(),
+            |protocol, args, in_shared_branch| {
+                tracing::debug!("calling pre-defined sqrt accelerator");
+                if args.len() != 1 {
+                    bail!("Calling SQRT accelerator with more than one argument!");
+                }
+                let arg = args[0].to_owned();
+                // In a shared branch, a failure for a value which is not a square would
+                // reveal that the branch is taken, or fail although it is not taken
+                let sqrt = if in_shared_branch {
+                    protocol.sqrt_or_zero(arg)?
+                } else {
+                    protocol.sqrt(arg)?
+                };
+                Ok(vec![sqrt])
+            },
+        );
     }
 
     fn register_num2bits(&mut self) {
@@ -291,11 +316,12 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> MpcAccelerator<F, C> {
         name: &str,
         protocol: &mut C,
         args: &[C::VmType],
+        in_shared_branch: bool,
     ) -> eyre::Result<Vec<C::VmType>> {
         let fun = self
             .registered_functions
             .get(name)
             .ok_or_else(|| eyre::eyre!("cannot find accelerator {name}"))?;
-        fun(protocol, args)
+        fun(protocol, args, in_shared_branch)
     }
 }
