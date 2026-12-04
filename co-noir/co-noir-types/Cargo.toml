@@ -16,6 +16,6 @@ ark-ff = { workspace = true }
 eyre.workspace = true
 rand = { workspace = true }
 serde = { workspace = true }
-taceo-mpc-core = { version = "0.10.1", path = "../../mpc-core", features = ["rep3", "shamir"] }
+taceo-mpc-core = { version = "0.11.0", path = "../../mpc-core", features = ["rep3", "shamir"] }
 
 [dev-dependencies]

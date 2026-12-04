@@ -5148,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "taceo-co-circom-types"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
@@ -5165,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "taceo-co-groth16"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "ark-bls12-377",
  "ark-bls12-381",
@@ -5208,7 +5208,7 @@ dependencies = [
 
 [[package]]
 name = "taceo-mpc-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "aes",
  "ark-bls12-377",
