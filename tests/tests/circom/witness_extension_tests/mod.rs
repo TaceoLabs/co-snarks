@@ -1,4 +1,5 @@
 mod plain_vm;
+mod poseidon2_accelerator_vm;
 mod poseidon_accelerator;
 mod rep3;
 mod shamir;

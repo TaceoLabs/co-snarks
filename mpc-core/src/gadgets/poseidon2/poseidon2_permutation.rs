@@ -222,64 +222,48 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
 }
 
 impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
+    /// Returns the permutation for the scalar field of BN254 or BLS12-381 with the parameters of this crate.
+    ///
+    /// # Panics
+    /// If there is no parameter set for the field or the state size.
     fn default() -> Self {
-        if TypeId::of::<F>() == TypeId::of::<ark_bn254::Fr>() {
-            match T {
-                2 => {
-                    let params = &super::POSEIDON2_BN254_T2_PARAMS;
-                    let poseidon2 = Poseidon2::new(params);
-                    // Safety: We checked that the types match
-                    unsafe {
-                        std::mem::transmute::<Poseidon2<ark_bn254::Fr, 2, 5>, Poseidon2<F, T, 5>>(
-                            poseidon2,
-                        )
-                    }
+        macro_rules! try_params {
+            ($field:ty, $($t:literal => $params:ident),+) => {
+                if TypeId::of::<F>() == TypeId::of::<$field>() {
+                    return match T {
+                        $($t => {
+                            let poseidon2 = Poseidon2::new(&super::$params);
+                            // Safety: We checked that the types match
+                            unsafe {
+                                std::mem::transmute::<Poseidon2<$field, $t, 5>, Poseidon2<F, T, 5>>(
+                                    poseidon2,
+                                )
+                            }
+                        })+
+                        _ => panic!("No Poseidon2 implementation for T={T}"),
+                    };
                 }
-                3 => {
-                    let params = &super::POSEIDON2_BN254_T3_PARAMS;
-                    let poseidon2 = Poseidon2::new(params);
-                    // Safety: We checked that the types match
-                    unsafe {
-                        std::mem::transmute::<Poseidon2<ark_bn254::Fr, 3, 5>, Poseidon2<F, T, 5>>(
-                            poseidon2,
-                        )
-                    }
-                }
-                4 => {
-                    let params = &super::POSEIDON2_BN254_T4_PARAMS;
-                    let poseidon2 = Poseidon2::new(params);
-                    // Safety: We checked that the types match
-                    unsafe {
-                        std::mem::transmute::<Poseidon2<ark_bn254::Fr, 4, 5>, Poseidon2<F, T, 5>>(
-                            poseidon2,
-                        )
-                    }
-                }
-                8 => {
-                    let params = &super::POSEIDON2_BN254_T8_PARAMS;
-                    let poseidon2 = Poseidon2::new(params);
-                    // Safety: We checked that the types match
-                    unsafe {
-                        std::mem::transmute::<Poseidon2<ark_bn254::Fr, 8, 5>, Poseidon2<F, T, 5>>(
-                            poseidon2,
-                        )
-                    }
-                }
-                16 => {
-                    let params = &super::POSEIDON2_BN254_T16_PARAMS;
-                    let poseidon2 = Poseidon2::new(params);
-                    // Safety: We checked that the types match
-                    unsafe {
-                        std::mem::transmute::<Poseidon2<ark_bn254::Fr, 16, 5>, Poseidon2<F, T, 5>>(
-                            poseidon2,
-                        )
-                    }
-                }
-                _ => panic!("No Poseidon2 implementation for T={T}"),
-            }
-        } else {
-            panic!("No Poseidon2 implementation for this field");
+            };
         }
+        try_params!(
+            ark_bn254::Fr,
+            2 => POSEIDON2_BN254_T2_PARAMS,
+            3 => POSEIDON2_BN254_T3_PARAMS,
+            4 => POSEIDON2_BN254_T4_PARAMS,
+            8 => POSEIDON2_BN254_T8_PARAMS,
+            12 => POSEIDON2_BN254_T12_PARAMS,
+            16 => POSEIDON2_BN254_T16_PARAMS
+        );
+        try_params!(
+            ark_bls12_381::Fr,
+            2 => POSEIDON2_BLS12_381_T2_PARAMS,
+            3 => POSEIDON2_BLS12_381_T3_PARAMS,
+            4 => POSEIDON2_BLS12_381_T4_PARAMS,
+            8 => POSEIDON2_BLS12_381_T8_PARAMS,
+            12 => POSEIDON2_BLS12_381_T12_PARAMS,
+            16 => POSEIDON2_BLS12_381_T16_PARAMS
+        );
+        panic!("No Poseidon2 implementation for this field");
     }
 }
 
@@ -290,7 +274,7 @@ mod test {
         POSEIDON2_BN254_T2_PARAMS, POSEIDON2_BN254_T3_PARAMS, POSEIDON2_BN254_T4_PARAMS,
         POSEIDON2_BN254_T8_PARAMS,
     };
-    use ark_ff::{Field, UniformRand};
+    use ark_ff::UniformRand;
     use rand::thread_rng;
 
     const TESTRUNS: usize = 10;
@@ -322,31 +306,48 @@ mod test {
         assert_ne!(perm1, perm3);
     }
 
+    /// The permutation with the parameters of this crate has to match the one of the `taceo-poseidon2` crate.
     macro_rules! matches_upstream {
-        ($name:ident, $t:ident) => {
-            #[test]
+        ($curve:ident, $field:ty, $($name:ident => $t:ident),+) => {
+            $(#[test]
             fn $name() {
-                use taceo_poseidon2::bn254::$t;
-                let poseidon2 = Poseidon2::<ark_bn254::Fr, { $t::T }, 5>::default();
+                use taceo_poseidon2::$curve::$t;
+                let poseidon2 = Poseidon2::<$field, { $t::T }, 5>::default();
                 let mut rng = thread_rng();
                 for _ in 0..TESTRUNS {
-                    let input: [ark_bn254::Fr; $t::T] =
-                        std::array::from_fn(|_| ark_bn254::Fr::rand(&mut rng));
+                    let input: [$field; $t::T] = std::array::from_fn(|_| <$field>::rand(&mut rng));
                     assert_eq!(poseidon2.permutation(&input), $t::permutation(&input));
                 }
-            }
+            })+
         };
     }
-    matches_upstream!(posedon2_bn254_t2_matches_upstream, t2);
-    matches_upstream!(posedon2_bn254_t3_matches_upstream, t3);
-    matches_upstream!(posedon2_bn254_t4_matches_upstream, t4);
-    matches_upstream!(posedon2_bn254_t8_matches_upstream, t8);
-    matches_upstream!(posedon2_bn254_t16_matches_upstream, t16);
+    matches_upstream!(
+        bn254, ark_bn254::Fr,
+        posedon2_bn254_t2_matches_upstream => t2,
+        posedon2_bn254_t3_matches_upstream => t3,
+        posedon2_bn254_t4_matches_upstream => t4,
+        posedon2_bn254_t8_matches_upstream => t8,
+        posedon2_bn254_t12_matches_upstream => t12,
+        posedon2_bn254_t16_matches_upstream => t16
+    );
+    matches_upstream!(
+        bls12_381, ark_bls12_381::Fr,
+        posedon2_bls12_381_t2_matches_upstream => t2,
+        posedon2_bls12_381_t3_matches_upstream => t3,
+        posedon2_bls12_381_t4_matches_upstream => t4,
+        posedon2_bls12_381_t8_matches_upstream => t8,
+        posedon2_bls12_381_t12_matches_upstream => t12,
+        posedon2_bls12_381_t16_matches_upstream => t16
+    );
 
-    #[cfg(any(feature = "rep3", feature = "shamir"))]
+    #[cfg(all(
+        feature = "poseidon2-accelerators",
+        any(feature = "rep3", feature = "shamir")
+    ))]
     #[test]
     fn sbox_powers_coefficients() {
         use crate::gadgets::poseidon2::SboxPowers;
+        use ark_ff::Field;
         type F = ark_bn254::Fr;
         let mut rng = thread_rng();
         for _ in 0..TESTRUNS {

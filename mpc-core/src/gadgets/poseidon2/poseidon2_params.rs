@@ -39,24 +39,47 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2Params<F, T, D> {
     }
 }
 
-/// Defines the parameter set of the BN254 scalar field for one state size. The constants are taken from the `taceo-poseidon2` crate.
-macro_rules! bn254_params {
-    ($name:ident, $t:ident, $size:literal) => {
-        #[doc = concat!("The Poseidon2 parameters for the BN254 scalar field with a state of size t=", $size, ".")]
+/// Defines the parameter set of a field for one state size. The constants are taken from the `taceo-poseidon2` crate.
+macro_rules! params {
+    ($name:ident, $curve:ident, $field:literal, $t:ident, $size:literal) => {
+        #[doc = concat!("The Poseidon2 parameters for the ", $field, " scalar field with a state of size t=", $size, ".")]
         pub static $name: Poseidon2Params<
-            ark_bn254::Fr,
-            { taceo_poseidon2::bn254::$t::T },
-            { taceo_poseidon2::bn254::$t::D },
+            $curve::Fr,
+            { taceo_poseidon2::$curve::$t::T },
+            { taceo_poseidon2::$curve::$t::D },
         > = Poseidon2Params::new(
-            &taceo_poseidon2::bn254::$t::MAT_DIAG_M_1,
-            &taceo_poseidon2::bn254::$t::EXTERNAL_RC,
-            &taceo_poseidon2::bn254::$t::INTERNAL_RC,
+            &taceo_poseidon2::$curve::$t::MAT_DIAG_M_1,
+            &taceo_poseidon2::$curve::$t::EXTERNAL_RC,
+            &taceo_poseidon2::$curve::$t::INTERNAL_RC,
         );
     };
 }
 
-bn254_params!(POSEIDON2_BN254_T2_PARAMS, t2, 2);
-bn254_params!(POSEIDON2_BN254_T3_PARAMS, t3, 3);
-bn254_params!(POSEIDON2_BN254_T4_PARAMS, t4, 4);
-bn254_params!(POSEIDON2_BN254_T8_PARAMS, t8, 8);
-bn254_params!(POSEIDON2_BN254_T16_PARAMS, t16, 16);
+use ark_bls12_381 as bls12_381;
+use ark_bn254 as bn254;
+
+params!(POSEIDON2_BN254_T2_PARAMS, bn254, "BN254", t2, 2);
+params!(POSEIDON2_BN254_T3_PARAMS, bn254, "BN254", t3, 3);
+params!(POSEIDON2_BN254_T4_PARAMS, bn254, "BN254", t4, 4);
+params!(POSEIDON2_BN254_T8_PARAMS, bn254, "BN254", t8, 8);
+params!(POSEIDON2_BN254_T12_PARAMS, bn254, "BN254", t12, 12);
+params!(POSEIDON2_BN254_T16_PARAMS, bn254, "BN254", t16, 16);
+
+params!(POSEIDON2_BLS12_381_T2_PARAMS, bls12_381, "BLS12-381", t2, 2);
+params!(POSEIDON2_BLS12_381_T3_PARAMS, bls12_381, "BLS12-381", t3, 3);
+params!(POSEIDON2_BLS12_381_T4_PARAMS, bls12_381, "BLS12-381", t4, 4);
+params!(POSEIDON2_BLS12_381_T8_PARAMS, bls12_381, "BLS12-381", t8, 8);
+params!(
+    POSEIDON2_BLS12_381_T12_PARAMS,
+    bls12_381,
+    "BLS12-381",
+    t12,
+    12
+);
+params!(
+    POSEIDON2_BLS12_381_T16_PARAMS,
+    bls12_381,
+    "BLS12-381",
+    t16,
+    16
+);

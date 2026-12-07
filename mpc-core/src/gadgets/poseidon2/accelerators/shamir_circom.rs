@@ -1,12 +1,8 @@
 use std::array;
 
-use super::{Poseidon2, Poseidon2Precomputations};
+use crate::gadgets::poseidon2::{Poseidon2, Poseidon2Precomputations};
 use crate::{
-    gadgets::poseidon2::poseidon2_bn254_accelerator::{
-        WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_SIZE_T4,
-        WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T2, WITNESS_INDICES_T3, WITNESS_INDICES_T4,
-        WITNESS_INDICES_T16,
-    },
+    gadgets::poseidon2::accelerators::circom_witness_layout,
     protocols::shamir::{ShamirPrimeFieldShare, ShamirState, arithmetic},
 };
 use ark_ff::PrimeField;
@@ -82,7 +78,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
     fn matmul_external_shamir_intermediate_t16(
         input: &mut [ShamirPrimeFieldShare<F>; T],
     ) -> Vec<ShamirPrimeFieldShare<F>> {
-        assert_eq!(T, 16);
+        assert!(T == 8 || T == 12 || T == 16);
         let mut res = Vec::with_capacity(T);
         for s in input.as_chunks_mut::<4>().0 {
             Self::matmul_m4_shamir(s);
@@ -183,7 +179,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         ShamirPrimeFieldShare<F>,
         ShamirPrimeFieldShare<F>,
     ) {
-        let p = super::SboxPowers::new(y);
+        let p = crate::gadgets::poseidon2::SboxPowers::new(y);
 
         // x^2 = (r+y)^2; all Shamir parties add the public y-polynomial terms directly
         // (correct because sum_i lambda_i = 1 in Lagrange interpolation)
@@ -347,7 +343,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         let sbox_0 = state[0];
         let sbox_1 = state[1];
         let sbox_3 = state.get(3).copied().unwrap_or_default();
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             Some(Self::matmul_external_shamir_intermediate_t16(state))
         } else {
             Self::matmul_external_shamir_shares(state);
@@ -446,7 +442,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         let sboxes_1: [_; BATCH_SIZE] = array::from_fn(|i| state[i * T + 1]);
         let sboxes_3: [_; BATCH_SIZE] =
             array::from_fn(|i| state.get(i * T + 3).copied().unwrap_or_default());
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let mut me = Vec::with_capacity(BATCH_SIZE);
             for chunk in state.as_chunks_mut::<T>().0 {
                 me.push(Self::matmul_external_shamir_intermediate_t16(chunk));
@@ -585,7 +581,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         } else {
             vec![ShamirPrimeFieldShare::<F>::default(); state.len() / T]
         };
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let mut res = Vec::with_capacity(state.len() / T);
             for chunk in state.as_chunks_mut::<T>().0 {
                 res.push(Self::matmul_external_shamir_intermediate_t16(chunk));
@@ -647,7 +643,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         net: &N,
         shamir_state: &mut ShamirState<F>,
     ) -> eyre::Result<Vec<ShamirPrimeFieldShare<F>>> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         let offset = precomp.offset;
 
         let num_states = self.num_witness_states();
@@ -661,17 +657,9 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         let mut quads_3 = Vec::with_capacity(T * self.params.rounds_f_end);
         let mut states: Vec<ShamirPrimeFieldShare<F>> = Vec::with_capacity(num_states);
 
-        let mut trace = if T == 2 {
-            vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T2]
-        } else if T == 3 {
-            vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T3]
-        } else if T == 4 {
-            vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T4]
-        } else {
-            vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T16]
-        };
+        let mut trace = vec![ShamirPrimeFieldShare::default(); layout.size];
 
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             Some(Self::matmul_external_shamir_intermediate_t16(state))
         } else {
             Self::matmul_external_shamir_shares(state);
@@ -681,7 +669,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         states.extend_from_slice(state);
 
         for r in 0..self.params.rounds_f_beginning {
-            let (squares_, quads_, sbox_0) = if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            let (squares_, quads_, sbox_0) = if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 self.shamir_external_round_precomp_matmul_intermediate(
                     state,
                     r,
@@ -700,12 +688,12 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
                 (sq, qu, s0)
             };
 
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 states.extend_from_slice(state);
             } else if r == self.params.rounds_f_beginning - 1 && T == 4 {
                 states.push(state[0]);
                 states.push(state[3]);
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 squares_1.push(sbox_0);
                 quads_1.push(ShamirPrimeFieldShare::default());
             }
@@ -723,17 +711,17 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
             )?;
             squares_2.push(squ);
             quads_2.push(quad);
-            if T == 16 && r == 0 {
+            if T > 4 && r == 0 {
                 final_mul[0] = sum;
             }
-            if (T == 4 || T == 16) && r == self.params.rounds_p - 1 {
+            if T >= 4 && r == self.params.rounds_p - 1 {
                 final_mul[1] = sum;
             }
-            if T != 4 && T != 16 {
+            if T < 4 {
                 states.push(*state.first().unwrap());
-            } else if (T == 4 || T == 16) && r < self.params.rounds_p - 2 {
+            } else if T >= 4 && r < self.params.rounds_p - 2 {
                 states.push(*state.last().unwrap());
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 states.extend_from_slice(&state[1..]);
             }
         }
@@ -759,13 +747,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
             states.extend_from_slice(state);
         }
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => return Err(eyre::eyre!("Unsupported state size {T}")),
-        };
+        let wtns_indices = layout.indices;
         let mut it = wtns_indices.iter().copied();
 
         for s in &states {
@@ -793,7 +775,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
                 trace[idx as usize] = qu;
             }
         }
-        if T == 16
+        if T > 4
             && let (Some(i0), Some(i1), Some(v0), Some(v1)) =
                 (it.next(), it.next(), final_mul[0], final_mul[1])
         {
@@ -876,7 +858,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         [ShamirPrimeFieldShare<F>; T2],
         [Vec<ShamirPrimeFieldShare<F>>; BATCH_SIZE],
     )> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         assert_eq!(T2, T * BATCH_SIZE);
         let mut state = state;
 
@@ -898,27 +880,12 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
             array::from_fn(|_| Vec::with_capacity(T * self.params.rounds_f_end));
         let mut per_states: [_; BATCH_SIZE] = array::from_fn(|_| Vec::with_capacity(num_states));
 
-        let mut traces: [Vec<ShamirPrimeFieldShare<F>>; BATCH_SIZE] = array::from_fn(|_| {
-            if T == 2 {
-                vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T2]
-            } else if T == 3 {
-                vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T3]
-            } else if T == 4 {
-                vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T4]
-            } else {
-                vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T16]
-            }
-        });
+        let mut traces: [Vec<ShamirPrimeFieldShare<F>>; BATCH_SIZE] =
+            array::from_fn(|_| vec![ShamirPrimeFieldShare::default(); layout.size]);
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => return Err(eyre::eyre!("Unsupported state size {T}")),
-        };
+        let wtns_indices = layout.indices;
 
-        let matmul_external: Option<[Vec<ShamirPrimeFieldShare<F>>; BATCH_SIZE]> = if T == 16 {
+        let matmul_external: Option<[Vec<ShamirPrimeFieldShare<F>>; BATCH_SIZE]> = if T > 4 {
             let mut me = Vec::with_capacity(BATCH_SIZE);
             for chunk in state.as_chunks_mut::<T>().0 {
                 me.push(Self::matmul_external_shamir_intermediate_t16(chunk));
@@ -937,7 +904,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
 
         for r in 0..self.params.rounds_f_beginning {
             let (sq_, qu_, res): ([_; BATCH_SIZE], [_; BATCH_SIZE], [_; BATCH_SIZE]) =
-                if r == self.params.rounds_f_beginning - 1 && T == 16 {
+                if r == self.params.rounds_f_beginning - 1 && T > 4 {
                     self.shamir_external_round_precomp_matmul_intermediate_packed::<N, BATCH_SIZE>(
                         state.as_mut_slice(),
                         r,
@@ -957,7 +924,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                     (sq, qu, res)
                 };
 
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.extend_from_slice(chunk);
                 }
@@ -966,7 +933,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                     ps.push(chunk[0]);
                     ps.push(chunk[3]);
                 }
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 for (sq1, r_, qu1) in izip!(squares_1.iter_mut(), res.iter(), quads_1.iter_mut()) {
                     sq1.push(*r_);
                     qu1.push(ShamirPrimeFieldShare::default());
@@ -1000,8 +967,8 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                 sq2.push(*sq);
                 qu2.push(*qu);
             }
-            let set_first = T == 16 && r == 0;
-            let set_last = (T == 4 || T == 16) && r == self.params.rounds_p - 1;
+            let set_first = T > 4 && r == 0;
+            let set_last = T >= 4 && r == self.params.rounds_p - 1;
             if set_first || set_last {
                 let sv = sum.as_ref().expect("T >= 4 means sum should be Some");
                 for (fm, s) in final_mul.iter_mut().zip(sv.iter()) {
@@ -1013,15 +980,15 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                     }
                 }
             }
-            if T != 4 && T != 16 {
+            if T < 4 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.push(*chunk.first().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r < self.params.rounds_p - 2 {
+            } else if T >= 4 && r < self.params.rounds_p - 2 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.push(*chunk.last().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.extend_from_slice(&chunk[1..]);
                 }
@@ -1120,7 +1087,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         }
         counter += 2 * squares_2[0].len();
 
-        if T == 16 {
+        if T > 4 {
             for (i, fm) in final_mul.iter().enumerate() {
                 if let (Some(v0), Some(v1)) = (fm[0], fm[1]) {
                     traces[i][wtns_indices[counter] as usize] = v0;
@@ -1167,7 +1134,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         Vec<ShamirPrimeFieldShare<F>>,
         Vec<Vec<ShamirPrimeFieldShare<F>>>,
     )> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         let t2 = state.len() / T;
         let mut state = state;
 
@@ -1182,25 +1149,12 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         let mut quads_3 = vec![Vec::with_capacity(T * self.params.rounds_f_end); t2];
         let mut per_states = vec![Vec::with_capacity(num_states); t2];
 
-        let mut traces: Vec<Vec<ShamirPrimeFieldShare<F>>> = if T == 2 {
-            vec![vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T2]; t2]
-        } else if T == 3 {
-            vec![vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T3]; t2]
-        } else if T == 4 {
-            vec![vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T4]; t2]
-        } else {
-            vec![vec![ShamirPrimeFieldShare::default(); WITNESS_INDICES_SIZE_T16]; t2]
-        };
+        let mut traces: Vec<Vec<ShamirPrimeFieldShare<F>>> =
+            vec![vec![ShamirPrimeFieldShare::default(); layout.size]; t2];
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => return Err(eyre::eyre!("Unsupported state size {T}")),
-        };
+        let wtns_indices = layout.indices;
 
-        let matmul_external: Option<Vec<Vec<ShamirPrimeFieldShare<F>>>> = if T == 16 {
+        let matmul_external: Option<Vec<Vec<ShamirPrimeFieldShare<F>>>> = if T > 4 {
             Some(
                 state
                     .as_chunks_mut::<T>()
@@ -1221,7 +1175,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         }
 
         for r in 0..self.params.rounds_f_beginning {
-            let (sq_, qu_, res) = if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            let (sq_, qu_, res) = if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 self.shamir_external_round_precomp_matmul_intermediate_vec(
                     &mut state,
                     r,
@@ -1240,7 +1194,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                 (sq, qu, res)
             };
 
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.extend_from_slice(chunk);
                 }
@@ -1249,7 +1203,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                     ps.push(chunk[0]);
                     ps.push(chunk[3]);
                 }
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 for (sq1, r_, qu1) in izip!(squares_1.iter_mut(), res.iter(), quads_1.iter_mut()) {
                     sq1.push(*r_);
                     qu1.push(ShamirPrimeFieldShare::default());
@@ -1283,8 +1237,8 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                 sq2.push(*sq);
                 qu2.push(*qu);
             }
-            let set_first = T == 16 && r == 0;
-            let set_last = (T == 4 || T == 16) && r == self.params.rounds_p - 1;
+            let set_first = T > 4 && r == 0;
+            let set_last = T >= 4 && r == self.params.rounds_p - 1;
             if set_first || set_last {
                 let sv = sum.as_ref().expect("T >= 4 means sum should be Some");
                 for (fm, s) in final_mul.iter_mut().zip(sv.iter()) {
@@ -1296,15 +1250,15 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
                     }
                 }
             }
-            if T != 4 && T != 16 {
+            if T < 4 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.push(*chunk.first().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r < self.params.rounds_p - 2 {
+            } else if T >= 4 && r < self.params.rounds_p - 2 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.push(*chunk.last().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 for (ps, chunk) in per_states.iter_mut().zip(state.chunks(T)) {
                     ps.extend_from_slice(&chunk[1..]);
                 }
@@ -1402,7 +1356,7 @@ impl<F: PrimeField, const T: usize> CircomTraceShamirHasher<F, T> for Poseidon2<
         }
         counter += 2 * squares_2[0].len();
 
-        if T == 16 {
+        if T > 4 {
             for (i, fm) in final_mul.iter().enumerate() {
                 if let (Some(v0), Some(v1)) = (fm[0], fm[1]) {
                     traces[i][wtns_indices[counter] as usize] = v0;

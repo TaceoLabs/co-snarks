@@ -2,26 +2,28 @@
 //!
 //! This module contains implementations of the Poseidon2 permutation.
 
-pub(crate) mod poseidon2_bn254_accelerator;
-pub(crate) mod poseidon2_circom_accelerator;
+#[cfg(feature = "poseidon2-accelerators")]
+pub(crate) mod accelerators;
 pub(crate) mod poseidon2_params;
 pub(crate) mod poseidon2_permutation;
-#[cfg(feature = "shamir")]
-pub(crate) mod poseidon2_shamir_circom_accelerator;
 #[cfg(feature = "rep3")]
 pub(crate) mod rep3;
 #[cfg(feature = "shamir")]
 pub(crate) mod shamir;
-#[cfg(feature = "rep3")]
-pub use poseidon2_circom_accelerator::CircomTraceBatchedHasher;
-pub use poseidon2_circom_accelerator::CircomTracePlainHasher;
+#[cfg(all(feature = "poseidon2-accelerators", feature = "rep3"))]
+pub use accelerators::CircomTraceBatchedHasher;
+#[cfg(all(feature = "poseidon2-accelerators", feature = "shamir"))]
+pub use accelerators::CircomTraceShamirHasher;
+#[cfg(feature = "poseidon2-accelerators")]
+pub use accelerators::{CircomTracePlainHasher, has_circom_accelerator};
 pub use poseidon2_params::{
+    POSEIDON2_BLS12_381_T2_PARAMS, POSEIDON2_BLS12_381_T3_PARAMS, POSEIDON2_BLS12_381_T4_PARAMS,
+    POSEIDON2_BLS12_381_T8_PARAMS, POSEIDON2_BLS12_381_T12_PARAMS, POSEIDON2_BLS12_381_T16_PARAMS,
     POSEIDON2_BN254_T2_PARAMS, POSEIDON2_BN254_T3_PARAMS, POSEIDON2_BN254_T4_PARAMS,
-    POSEIDON2_BN254_T8_PARAMS, POSEIDON2_BN254_T16_PARAMS, Poseidon2Params,
+    POSEIDON2_BN254_T8_PARAMS, POSEIDON2_BN254_T12_PARAMS, POSEIDON2_BN254_T16_PARAMS,
+    Poseidon2Params,
 };
 pub use poseidon2_permutation::Poseidon2;
-#[cfg(feature = "shamir")]
-pub use poseidon2_shamir_circom_accelerator::CircomTraceShamirHasher;
 
 /// The powers of an opened Sbox input y = x - r, together with the public coefficients of the binomial expansions of x^2, x^4 and x^5 for x = y + r.
 ///
@@ -51,16 +53,39 @@ impl<F: ark_ff::PrimeField> SboxPowers<F> {
         Self::times_4(x) + x
     }
 
+    pub(crate) fn y5(&self) -> F {
+        self.y4 * self.y
+    }
+
+    pub(crate) fn five_y(&self) -> F {
+        Self::times_5(self.y)
+    }
+
+    pub(crate) fn ten_y2(&self) -> F {
+        Self::times_5(self.y2).double()
+    }
+
+    pub(crate) fn ten_y3(&self) -> F {
+        Self::times_5(self.y3).double()
+    }
+
+    pub(crate) fn five_y4(&self) -> F {
+        Self::times_5(self.y4)
+    }
+}
+
+/// The coefficients which only the accelerators need, as they also output x^2 and x^4.
+#[cfg(all(
+    feature = "poseidon2-accelerators",
+    any(feature = "rep3", feature = "shamir")
+))]
+impl<F: ark_ff::PrimeField> SboxPowers<F> {
     pub(crate) fn y2(&self) -> F {
         self.y2
     }
 
     pub(crate) fn y4(&self) -> F {
         self.y4
-    }
-
-    pub(crate) fn y5(&self) -> F {
-        self.y4 * self.y
     }
 
     pub(crate) fn two_y(&self) -> F {
@@ -78,22 +103,6 @@ impl<F: ark_ff::PrimeField> SboxPowers<F> {
 
     pub(crate) fn four_y3(&self) -> F {
         Self::times_4(self.y3)
-    }
-
-    pub(crate) fn five_y(&self) -> F {
-        Self::times_5(self.y)
-    }
-
-    pub(crate) fn ten_y2(&self) -> F {
-        Self::times_5(self.y2).double()
-    }
-
-    pub(crate) fn ten_y3(&self) -> F {
-        Self::times_5(self.y3).double()
-    }
-
-    pub(crate) fn five_y4(&self) -> F {
-        Self::times_5(self.y4)
     }
 }
 

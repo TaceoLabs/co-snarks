@@ -256,11 +256,15 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> MpcAccelerator<F, C> {
                     protocol.poseidon2_accelerator::<3>(args.to_vec())?
                 } else if args_len == 4 {
                     protocol.poseidon2_accelerator::<4>(args.to_vec())?
+                } else if args_len == 8 {
+                    protocol.poseidon2_accelerator::<8>(args.to_vec())?
+                } else if args_len == 12 {
+                    protocol.poseidon2_accelerator::<12>(args.to_vec())?
                 } else if args_len == 16 {
                     protocol.poseidon2_accelerator::<16>(args.to_vec())?
                 } else {
                     bail!(
-                        "Poseidon2 accelerator currently only supports input lengths 2, 3, 4 or 16, got {}",
+                        "Poseidon2 accelerator currently only supports input lengths 2, 3, 4, 8, 12 or 16, got {}",
                         args_len
                     );
                 };

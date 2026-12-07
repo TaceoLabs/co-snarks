@@ -1,6 +1,5 @@
 use std::{array, sync::mpsc};
 
-use ark_bn254::Fr;
 use ark_ff::UniformRand;
 use mpc_net::{local::LocalNetwork, Network};
 use paste::paste;
@@ -9,8 +8,7 @@ use rand::{rngs::StdRng, CryptoRng, Rng, SeedableRng};
 use mpc_core::{
     gadgets::poseidon2::{
         CircomTraceBatchedHasher, CircomTracePlainHasher, CircomTraceShamirHasher, Poseidon2,
-        Poseidon2Params, POSEIDON2_BN254_T16_PARAMS, POSEIDON2_BN254_T2_PARAMS,
-        POSEIDON2_BN254_T3_PARAMS, POSEIDON2_BN254_T4_PARAMS,
+        Poseidon2Params,
     },
     protocols::{
         rep3::{conversion::A2BType, Rep3PrimeFieldShare, Rep3State},
@@ -25,8 +23,7 @@ const KAT_BATCH_SIZE: usize = 5;
 
 // ── KAT helpers ───────────────────────────────────────────────────────────────
 
-static KAT_JSON: &str =
-    include_str!("../../../../test_vectors/Groth16/bn254/poseidon/poseidon_trace.json");
+// The field `Fr`, the parameter sets `PARAMS_T*` and the known answer tests `KAT_JSON` are defined by the module which includes this file, such that the tests run for every supported field.
 
 fn parse_kat(t: usize) -> Vec<Fr> {
     use std::str::FromStr;
@@ -70,6 +67,26 @@ fn kat_input_t4() -> [Fr; 4] {
         Fr::from(0x1515u64),
         Fr::from(0x8392ef9du64),
     ]
+}
+
+fn kat_input_t8() -> [Fr; 8] {
+    array::from_fn(|i| {
+        if i % 2 == 0 {
+            Fr::from(0x1515u64)
+        } else {
+            Fr::from(0x8392ef9du64)
+        }
+    })
+}
+
+fn kat_input_t12() -> [Fr; 12] {
+    array::from_fn(|i| {
+        if i % 2 == 0 {
+            Fr::from(0x1515u64)
+        } else {
+            Fr::from(0x8392ef9du64)
+        }
+    })
 }
 
 fn kat_input_t16() -> [Fr; 16] {
@@ -619,24 +636,36 @@ macro_rules! define_tests {
 define_tests!(
     t = 2,
     t_batch = 10,
-    params = POSEIDON2_BN254_T2_PARAMS,
+    params = PARAMS_T2,
     input = kat_input_t2
 );
 define_tests!(
     t = 3,
     t_batch = 15,
-    params = POSEIDON2_BN254_T3_PARAMS,
+    params = PARAMS_T3,
     input = kat_input_t3
 );
 define_tests!(
     t = 4,
     t_batch = 20,
-    params = POSEIDON2_BN254_T4_PARAMS,
+    params = PARAMS_T4,
     input = kat_input_t4
+);
+define_tests!(
+    t = 8,
+    t_batch = 40,
+    params = PARAMS_T8,
+    input = kat_input_t8
+);
+define_tests!(
+    t = 12,
+    t_batch = 60,
+    params = PARAMS_T12,
+    input = kat_input_t12
 );
 define_tests!(
     t = 16,
     t_batch = 80,
-    params = POSEIDON2_BN254_T16_PARAMS,
+    params = PARAMS_T16,
     input = kat_input_t16
 );

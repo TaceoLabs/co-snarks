@@ -5278,6 +5278,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "de6c6bdd8a6165baf839fbf37eb46d41b23db0c250dc06ef77fcb4cfc3368588"
 dependencies = [
+ "ark-bls12-381",
  "ark-bn254",
  "ark-ff 0.6.0",
  "ark-std 0.6.0",
