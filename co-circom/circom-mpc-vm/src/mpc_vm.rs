@@ -330,9 +330,9 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> Component<F, C> {
         if ctx
             .mpc_accelerator
             .has_cmp_accelerator(&self.component_name)
+            // The Poseidon2 accelerator only exists for some fields and state sizes, everything else is evaluated like any other component
             && !(self.component_name == "Poseidon2"
-                && (self.input_signals == 8 || self.input_signals == 12 || self.input_signals > 16))
-        // only state sizes 2,3,4,16 supported yet
+                && !mpc_core::gadgets::poseidon2::has_circom_accelerator::<F>(self.input_signals))
         {
             let component_input_signals_start = self.my_offset + self.output_signals;
             let component_intermediate_signals_start =

@@ -85,11 +85,13 @@ ruint = "1.20"
 subtle = "2.6"
 taceo-ark-algebra = "0.1.0"
 taceo-poseidon2 = { version = "0.3.2", default-features = false, features = [
+    "bls12-381",
     "bn254",
     "t2",
     "t3",
     "t4",
     "t8",
+    "t12",
     "t16",
 ] }
 thiserror = "2"

@@ -1,14 +1,10 @@
 #[cfg(feature = "rep3")]
 use std::array;
 
-use super::Poseidon2;
+use super::circom_witness_layout;
+use crate::gadgets::poseidon2::Poseidon2;
 #[cfg(feature = "rep3")]
-use super::Poseidon2Precomputations;
-use super::poseidon2_bn254_accelerator::{
-    WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_SIZE_T4,
-    WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T2, WITNESS_INDICES_T3, WITNESS_INDICES_T4,
-    WITNESS_INDICES_T16,
-};
+use crate::gadgets::poseidon2::Poseidon2Precomputations;
 #[cfg(feature = "rep3")]
 use crate::protocols::rep3::{self, Rep3PrimeFieldShare, arithmetic, id::PartyID};
 use ark_ff::PrimeField;
@@ -24,7 +20,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         input: &mut [Rep3PrimeFieldShare<F>; T],
     ) -> Vec<Rep3PrimeFieldShare<F>> {
         match T {
-            16 => {
+            8 | 12 | 16 => {
                 let mut res = Vec::with_capacity(T);
                 // Applying cheap 4x4 MDS matrix to each 4-element part of the state
                 for state in input.as_chunks_mut::<4>().0 {
@@ -47,7 +43,9 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
                 res
             }
             _ => {
-                panic!("Invalid state size, this function is only implemented for T=16");
+                panic!(
+                    "Invalid state size, this function is only implemented for T=8, T=12 and T=16"
+                );
             }
         }
     }
@@ -65,7 +63,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         assert_eq!(D, 5);
         let (r, r2, r3, r4, r5) = precomp.get(precomp_offset);
 
-        let p = super::SboxPowers::new(y);
+        let p = crate::gadgets::poseidon2::SboxPowers::new(y);
 
         // Trace
         let input_square = rep3::arithmetic::add_public(*r2 + r * p.two_y(), p.y2(), id);
@@ -96,7 +94,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         precomp: &mut Poseidon2Precomputations<Rep3PrimeFieldShare<F>>,
         net: &N,
     ) -> eyre::Result<Vec<Rep3PrimeFieldShare<F>>> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         let offset = precomp.offset;
 
         // Precompute the maximum number of elements needed for each vector
@@ -106,7 +104,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
                     + T * self.params.rounds_f_end
                     + self.params.rounds_p
             }
-            4 | 16 => {
+            4 | 8 | 12 | 16 => {
                 T * (self.params.rounds_f_beginning - 1) + T * self.params.rounds_f_end - 1
                     + self.params.rounds_p
             }
@@ -122,18 +120,10 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         let mut quads_3 = Vec::with_capacity(T * self.params.rounds_f_end);
         let mut states = Vec::with_capacity(num_states);
 
-        let mut trace = if T == 2 {
-            vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T2]
-        } else if T == 3 {
-            vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T3]
-        } else if T == 4 {
-            vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T4]
-        } else {
-            vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T16]
-        };
+        let mut trace = vec![Rep3PrimeFieldShare::<F>::default(); layout.size];
 
         // Linear layer at beginning
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let res = Self::matmul_external_rep3_intermediate_t16(state);
             Some(res)
         } else {
@@ -145,7 +135,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
 
         // First set of external rounds
         for r in 0..self.params.rounds_f_beginning {
-            let (squares_, quads_, sbox_0) = if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            let (squares_, quads_, sbox_0) = if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 self.rep3_external_round_precomp_matmul_intermediate(state, r, precomp, net)?
             } else {
                 let (squares_, quads_, sbox_0, _, _, _) =
@@ -153,12 +143,12 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
                 (squares_, quads_, sbox_0)
             };
 
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 states.extend_from_slice(state);
             } else if r == self.params.rounds_f_beginning - 1 && T == 4 {
                 states.push(state[0]);
                 states.push(state[3]);
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 squares_1.push(sbox_0);
                 quads_1.push(Rep3PrimeFieldShare::<F>::default());
             }
@@ -172,17 +162,17 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
                 self.rep3_internal_round_precomp_intermediate(state, r, precomp, net)?;
             squares_2.push(squares_);
             quads_2.push(quads_);
-            if T == 16 && r == 0 {
+            if T > 4 && r == 0 {
                 final_mul[0] = sum;
             }
-            if (T == 4 || T == 16) && r == self.params.rounds_p - 1 {
+            if T >= 4 && r == self.params.rounds_p - 1 {
                 final_mul[1] = sum;
             }
-            if T != 4 && T != 16 {
+            if T < 4 {
                 states.push(*state.first().unwrap());
-            } else if (T == 4 || T == 16) && (r < self.params.rounds_p - 2) {
+            } else if T >= 4 && (r < self.params.rounds_p - 2) {
                 states.push(*state.last().unwrap());
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 states.extend_from_slice(&state[1..]);
             }
         }
@@ -210,17 +200,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
             states.extend_from_slice(state);
         }
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => {
-                return Err(eyre::eyre!(
-                    "Current implementation does not support state size {T}"
-                ));
-            }
-        };
+        let wtns_indices = layout.indices;
         let mut wtns_indices_iter = wtns_indices.iter().copied();
 
         for s in &states {
@@ -250,7 +230,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
                 trace[idx as usize] = qu;
             }
         }
-        if T == 16
+        if T > 4
             && let (Some(first_idx), Some(second_idx), Some(first_val), Some(second_val)) = (
                 wtns_indices_iter.next(),
                 wtns_indices_iter.next(),
@@ -308,7 +288,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         let sbox_0 = state[0];
         let sbox_1 = state[1];
         let sbox_3 = state.get(3).copied().unwrap_or_default();
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             Some(Self::matmul_external_rep3_intermediate_t16(state))
         } else {
             Self::matmul_external_rep3(state);
@@ -364,7 +344,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         let sboxes_1: [_; BATCH_SIZE] = array::from_fn(|i| state[i * T + 1]);
         let sboxes_3: [_; BATCH_SIZE] =
             array::from_fn(|i| state.get(i * T + 3).copied().unwrap_or_default());
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let mut res = Vec::with_capacity(state.len() / T);
             for state_chunk in state.as_chunks_mut::<T>().0 {
                 res.push(Self::matmul_external_rep3_intermediate_t16(state_chunk));
@@ -448,7 +428,7 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         } else {
             vec![Rep3PrimeFieldShare::<F>::default(); state.len() / T]
         };
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let mut res = Vec::with_capacity(state.len() / T);
             for state_chunk in state.as_chunks_mut::<T>().0 {
                 res.push(Self::matmul_external_rep3_intermediate_t16(state_chunk));
@@ -814,10 +794,10 @@ pub trait CircomTracePlainHasher<F: PrimeField, const T: usize> {
     fn plain_permutation_intermediate(&self, state: [F; T]) -> eyre::Result<([F; T], Vec<F>)>;
 }
 impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
-    /// The matrix multiplication in the external rounds of the Poseidon2 permutation for T=16, returning the ordered intermediate values used by the Circom trace.
+    /// The matrix multiplication in the external rounds of the Poseidon2 permutation for T=8, T=12 and T=16, returning the ordered intermediate values used by the Circom trace.
     pub fn matmul_external_intermediate_t16(input: &mut [F; T]) -> Vec<F> {
         match T {
-            16 => {
+            8 | 12 | 16 => {
                 let mut res = Vec::with_capacity(T);
                 // Applying cheap 4x4 MDS matrix to each 4-element part of the state
                 for state in input.as_chunks_mut::<4>().0 {
@@ -840,7 +820,9 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
                 res
             }
             _ => {
-                panic!("Invalid state size, this function is only implemented for T=16");
+                panic!(
+                    "Invalid state size, this function is only implemented for T=8, T=12 and T=16"
+                );
             }
         }
     }
@@ -856,7 +838,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         let sbox_0 = state[0];
         let sbox_1 = state[1];
         let sbox_3 = state.get(3).copied().unwrap_or_default();
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             Some(Self::matmul_external_intermediate_t16(state))
         } else {
             Self::matmul_external(state);
@@ -961,7 +943,7 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
 
 impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F, T, 5> {
     fn plain_permutation_intermediate(&self, state: [F; T]) -> eyre::Result<([F; T], Vec<F>)> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         let mut state = state;
         // Precompute the maximum number of elements needed for each vector
         let num_states = match T {
@@ -970,7 +952,7 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
                     + T * self.params.rounds_f_end
                     + self.params.rounds_p
             }
-            4 | 16 => {
+            4 | 8 | 12 | 16 => {
                 T * (self.params.rounds_f_beginning - 1) + T * self.params.rounds_f_end - 1
                     + self.params.rounds_p
             }
@@ -986,18 +968,10 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
         let mut quads_3 = Vec::with_capacity(T * self.params.rounds_f_end);
         let mut states = Vec::with_capacity(num_states);
 
-        let mut trace = if T == 2 {
-            vec![F::default(); WITNESS_INDICES_SIZE_T2]
-        } else if T == 3 {
-            vec![F::default(); WITNESS_INDICES_SIZE_T3]
-        } else if T == 4 {
-            vec![F::default(); WITNESS_INDICES_SIZE_T4]
-        } else {
-            vec![F::default(); WITNESS_INDICES_SIZE_T16]
-        };
+        let mut trace = vec![F::default(); layout.size];
 
         // Linear layer at beginning
-        let matmul_external = if T == 16 {
+        let matmul_external = if T > 4 {
             let res = Self::matmul_external_intermediate_t16(&mut state);
             Some(res)
         } else {
@@ -1009,7 +983,7 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
 
         // First set of external rounds
         for r in 0..self.params.rounds_f_beginning {
-            let (squares_, quads_, res) = if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            let (squares_, quads_, res) = if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 self.external_round_matmul_intermediate(&mut state, r)
             } else {
                 let (squares_, quads_, res, _, _, _) =
@@ -1017,12 +991,12 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
                 (squares_, quads_, res)
             };
 
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 states.extend_from_slice(&state);
             } else if r == self.params.rounds_f_beginning - 1 && T == 4 {
                 states.push(state[0]);
                 states.push(state[3]);
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 squares_1.push(res);
                 quads_1.push(F::default());
             }
@@ -1035,17 +1009,17 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
             let (sum, squares_, quads_) = self.plain_internal_round_intermediate(&mut state, r);
             squares_2.push(squares_);
             quads_2.push(quads_);
-            if T == 16 && r == 0 {
+            if T > 4 && r == 0 {
                 final_mul[0] = sum;
             }
-            if (T == 4 || T == 16) && r == self.params.rounds_p - 1 {
+            if T >= 4 && r == self.params.rounds_p - 1 {
                 final_mul[1] = sum;
             }
-            if T != 4 && T != 16 {
+            if T < 4 {
                 states.push(*state.first().unwrap());
-            } else if (T == 4 || T == 16) && (r < self.params.rounds_p - 2) {
+            } else if T >= 4 && (r < self.params.rounds_p - 2) {
                 states.push(*state.last().unwrap());
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 states.extend_from_slice(&state[1..]);
             }
         }
@@ -1074,17 +1048,7 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
             states.extend_from_slice(&state);
         }
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => {
-                return Err(eyre::eyre!(
-                    "Current implementation does not support state size {T}"
-                ));
-            }
-        };
+        let wtns_indices = layout.indices;
         let mut wtns_indices_iter = wtns_indices.iter().copied();
 
         for s in &states {
@@ -1114,7 +1078,7 @@ impl<F: PrimeField, const T: usize> CircomTracePlainHasher<F, T> for Poseidon2<F
                 trace[idx as usize] = qu;
             }
         }
-        if T == 16
+        if T > 4
             && let (Some(first_idx), Some(second_idx), Some(first_val), Some(second_val)) = (
                 wtns_indices_iter.next(),
                 wtns_indices_iter.next(),
@@ -1202,7 +1166,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         [Rep3PrimeFieldShare<F>; T2],
         [Vec<Rep3PrimeFieldShare<F>>; BATCH_SIZE],
     )> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         assert!(T2 == T * BATCH_SIZE);
         let mut state = state;
         // Precompute the maximum number of elements needed for each vector
@@ -1217,7 +1181,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     + T * self.params.rounds_f_end
                     + self.params.rounds_p
             }
-            4 | 16 => {
+            4 | 8 | 12 | 16 => {
                 T * (self.params.rounds_f_beginning - 1) + T * self.params.rounds_f_end - 1
                     + self.params.rounds_p
             }
@@ -1239,20 +1203,11 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
             array::from_fn(|_| Vec::with_capacity(T * self.params.rounds_f_end));
         let mut states: [_; BATCH_SIZE] = array::from_fn(|_| Vec::with_capacity(num_states));
 
-        let mut traces: [_; BATCH_SIZE] = array::from_fn(|_| {
-            if T == 2 {
-                vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T2]
-            } else if T == 3 {
-                vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T3]
-            } else if T == 4 {
-                vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T4]
-            } else {
-                vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T16]
-            }
-        });
+        let mut traces: [_; BATCH_SIZE] =
+            array::from_fn(|_| vec![Rep3PrimeFieldShare::<F>::default(); layout.size]);
 
         // Linear layer at beginning
-        let matmul_external: Option<[Vec<Rep3PrimeFieldShare<F>>; BATCH_SIZE]> = if T == 16 {
+        let matmul_external: Option<[Vec<Rep3PrimeFieldShare<F>>; BATCH_SIZE]> = if T > 4 {
             let mut matmul_external = Vec::with_capacity(BATCH_SIZE);
             for state_ in state.as_chunks_mut::<T>().0 {
                 let state_: &mut [Rep3PrimeFieldShare<F>; T] = state_;
@@ -1274,7 +1229,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         for r in 0..self.params.rounds_f_beginning {
             let (squares_, quads_, res): ([_; BATCH_SIZE], [_; BATCH_SIZE], [_; BATCH_SIZE]) = if r
                 == self.params.rounds_f_beginning - 1
-                && T == 16
+                && T > 4
             {
                 self.rep3_external_round_precomp_matmul_intermediate_packed(
                     &mut state, r, precomp, net,
@@ -1284,7 +1239,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     .rep3_external_round_precomp_intermediate_packed(&mut state, r, precomp, net)?;
                 (squares_, quads_, res)
             };
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.extend_from_slice(state_);
                 }
@@ -1293,7 +1248,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     states_.push(state_[0]);
                     states_.push(state_[3]);
                 }
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 for (squares_1_, res_, quads_1_) in
                     izip!(squares_1.iter_mut(), res.iter(), quads_1.iter_mut(),)
                 {
@@ -1328,8 +1283,8 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                 quads_2_.push(*quads__);
             }
 
-            let set_first = T == 16 && r == 0;
-            let set_last = (T == 4 || T == 16) && r == self.params.rounds_p - 1;
+            let set_first = T > 4 && r == 0;
+            let set_last = T >= 4 && r == self.params.rounds_p - 1;
 
             if set_first || set_last {
                 let sum_vec = sum.as_ref().expect("T >= 4 means sum should be Some");
@@ -1343,32 +1298,22 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                 }
             }
 
-            if T != 4 && T != 16 {
+            if T < 4 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.push(*state_.first().unwrap());
                 }
-            } else if (T == 4 || T == 16) && (r < self.params.rounds_p - 2) {
+            } else if T >= 4 && (r < self.params.rounds_p - 2) {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.push(*state_.last().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.extend_from_slice(&state_[1..]);
                 }
             }
         }
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => {
-                return Err(eyre::eyre!(
-                    "Current implementation does not support state size {T}"
-                ));
-            }
-        };
+        let wtns_indices = layout.indices;
 
         let mut last_matmul_external: Option<[Vec<Rep3PrimeFieldShare<F>>; BATCH_SIZE]> = None;
         let mut last_double_in3: Option<[Rep3PrimeFieldShare<F>; BATCH_SIZE]> = None;
@@ -1457,7 +1402,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         }
         counter += 2 * squares_2[0].len();
 
-        if T == 16 {
+        if T > 4 {
             for (i, final_mul_) in final_mul.iter().enumerate() {
                 if let (Some(first_val), Some(second_val)) = (final_mul_[0], final_mul_[1]) {
                     traces[i][wtns_indices[counter] as usize] = first_val;
@@ -1504,7 +1449,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         Vec<Rep3PrimeFieldShare<F>>,
         Vec<Vec<Rep3PrimeFieldShare<F>>>,
     )> {
-        assert!(T == 2 || T == 3 || T == 4 || T == 16);
+        let layout = circom_witness_layout::<F, T>()?;
         let t2 = state.len() / T;
 
         let mut state = state;
@@ -1520,7 +1465,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     + T * self.params.rounds_f_end
                     + self.params.rounds_p
             }
-            4 | 16 => {
+            4 | 8 | 12 | 16 => {
                 T * (self.params.rounds_f_beginning - 1) + T * self.params.rounds_f_end - 1
                     + self.params.rounds_p
             }
@@ -1535,18 +1480,10 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         let mut quads_3 = vec![Vec::with_capacity(T * self.params.rounds_f_end); t2];
         let mut states = vec![Vec::with_capacity(num_states); t2];
 
-        let mut traces = if T == 2 {
-            vec![vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T2]; t2]
-        } else if T == 3 {
-            vec![vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T3]; t2]
-        } else if T == 4 {
-            vec![vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T4]; t2]
-        } else {
-            vec![vec![Rep3PrimeFieldShare::<F>::default(); WITNESS_INDICES_SIZE_T16]; t2]
-        };
+        let mut traces = vec![vec![Rep3PrimeFieldShare::<F>::default(); layout.size]; t2];
 
         // Linear layer at beginning
-        let matmul_external: Option<Vec<Vec<Rep3PrimeFieldShare<F>>>> = if T == 16 {
+        let matmul_external: Option<Vec<Vec<Rep3PrimeFieldShare<F>>>> = if T > 4 {
             Some(
                 state
                     .as_chunks_mut::<T>()
@@ -1568,7 +1505,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
 
         // First set of external rounds
         for r in 0..self.params.rounds_f_beginning {
-            let (squares_, quads_, res) = if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            let (squares_, quads_, res) = if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 self.rep3_external_round_precomp_matmul_intermediate_vec(
                     &mut state, r, precomp, net,
                 )?
@@ -1577,7 +1514,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     self.rep3_external_round_precomp_intermediate_vec(&mut state, r, precomp, net)?;
                 (squares_, quads_, res)
             };
-            if r != self.params.rounds_f_beginning - 1 || (T != 4 && T != 16) {
+            if r != self.params.rounds_f_beginning - 1 || T < 4 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.extend_from_slice(state_);
                 }
@@ -1586,7 +1523,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                     states_.push(state_[0]);
                     states_.push(state_[3]);
                 }
-            } else if r == self.params.rounds_f_beginning - 1 && T == 16 {
+            } else if r == self.params.rounds_f_beginning - 1 && T > 4 {
                 for (squares_1_, res_, quads_1_) in
                     izip!(squares_1.iter_mut(), res.iter(), quads_1.iter_mut(),)
                 {
@@ -1621,8 +1558,8 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                 quads_2_.push(*quads__);
             }
 
-            let set_first = T == 16 && r == 0;
-            let set_last = (T == 4 || T == 16) && r == self.params.rounds_p - 1;
+            let set_first = T > 4 && r == 0;
+            let set_last = T >= 4 && r == self.params.rounds_p - 1;
 
             if set_first || set_last {
                 let sum_vec = sum.as_ref().expect("T >= 4 means sum should be Some");
@@ -1636,32 +1573,22 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
                 }
             }
 
-            if T != 4 && T != 16 {
+            if T < 4 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.push(*state_.first().unwrap());
                 }
-            } else if (T == 4 || T == 16) && (r < self.params.rounds_p - 2) {
+            } else if T >= 4 && (r < self.params.rounds_p - 2) {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.push(*state_.last().unwrap());
                 }
-            } else if (T == 4 || T == 16) && r == self.params.rounds_p - 2 {
+            } else if T >= 4 && r == self.params.rounds_p - 2 {
                 for (states_, state_) in states.iter_mut().zip(state.chunks(T)) {
                     states_.extend_from_slice(&state_[1..]);
                 }
             }
         }
 
-        let wtns_indices: &[u16] = match T {
-            2 => WITNESS_INDICES_T2,
-            3 => WITNESS_INDICES_T3,
-            4 => WITNESS_INDICES_T4,
-            16 => WITNESS_INDICES_T16,
-            _ => {
-                return Err(eyre::eyre!(
-                    "Current implementation does not support state size {T}"
-                ));
-            }
-        };
+        let wtns_indices = layout.indices;
 
         let mut last_matmul_external = None;
         let mut last_double_in3: Option<Vec<Rep3PrimeFieldShare<F>>> = None;
@@ -1743,7 +1670,7 @@ impl<F: PrimeField, const T: usize> CircomTraceBatchedHasher<F, T> for Poseidon2
         }
         counter += 2 * squares_2[0].len();
 
-        if T == 16 {
+        if T > 4 {
             for (i, final_mul_) in final_mul.iter().enumerate() {
                 if let (Some(first_val), Some(second_val)) = (final_mul_[0], final_mul_[1]) {
                     traces[i][wtns_indices[counter] as usize] = first_val;

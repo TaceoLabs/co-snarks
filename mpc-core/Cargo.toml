@@ -76,7 +76,9 @@ taceo-mpc-net = { path = "../mpc-net", version = "0.5.0", features = ["local"] }
 default = []
 # The Pasta fields (Pallas and Vesta) for the bit-level operations (`FieldUint`)
 pasta = ["rep3", "dep:ark-pallas"]
-poseidon2 = ["dep:ark-bn254", "dep:taceo-poseidon2"]
+poseidon2 = ["dep:ark-bls12-381", "dep:ark-bn254", "dep:taceo-poseidon2"]
+# The accelerators for the Poseidon2 permutation, e.g., for the Circom witness extension
+poseidon2-accelerators = ["poseidon2"]
 rep3 = [
     "dep:aes",
     "dep:ark-bls12-377",
