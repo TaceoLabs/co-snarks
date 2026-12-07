@@ -133,18 +133,13 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
 
     fn sbox_shamir_precomp_post(y: &F, r: &F, r2: &F, r3: &F, r4: &F, r5: &F) -> F {
         assert_eq!(D, 5);
-        let y2 = y.square();
-        let y3 = y2 * y;
-        let y4 = y2.square();
-        let y5 = y4 * y;
-        let five = F::from(5u64);
-        let ten = F::from(10u64);
+        let p = super::SboxPowers::new(y);
 
-        let mut res = y5;
-        res += y4 * r * five;
-        res += y3 * r2 * ten;
-        res += y2 * r3 * ten;
-        res += *y * r4 * five;
+        let mut res = p.y5();
+        res += p.five_y4() * r;
+        res += p.ten_y3() * r2;
+        res += p.ten_y2() * r3;
+        res += p.five_y() * r4;
         res += r5;
         res
     }

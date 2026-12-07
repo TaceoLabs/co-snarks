@@ -226,7 +226,7 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
         if TypeId::of::<F>() == TypeId::of::<ark_bn254::Fr>() {
             match T {
                 2 => {
-                    let params = &super::poseidon2_bn254_t2::POSEIDON2_BN254_T2_PARAMS;
+                    let params = &super::POSEIDON2_BN254_T2_PARAMS;
                     let poseidon2 = Poseidon2::new(params);
                     // Safety: We checked that the types match
                     unsafe {
@@ -236,7 +236,7 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
                     }
                 }
                 3 => {
-                    let params = &super::poseidon2_bn254_t3::POSEIDON2_BN254_T3_PARAMS;
+                    let params = &super::POSEIDON2_BN254_T3_PARAMS;
                     let poseidon2 = Poseidon2::new(params);
                     // Safety: We checked that the types match
                     unsafe {
@@ -246,7 +246,7 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
                     }
                 }
                 4 => {
-                    let params = &super::poseidon2_bn254_t4::POSEIDON2_BN254_T4_PARAMS;
+                    let params = &super::POSEIDON2_BN254_T4_PARAMS;
                     let poseidon2 = Poseidon2::new(params);
                     // Safety: We checked that the types match
                     unsafe {
@@ -256,7 +256,7 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
                     }
                 }
                 8 => {
-                    let params = &super::poseidon2_bn254_t8::POSEIDON2_BN254_T8_PARAMS;
+                    let params = &super::POSEIDON2_BN254_T8_PARAMS;
                     let poseidon2 = Poseidon2::new(params);
                     // Safety: We checked that the types match
                     unsafe {
@@ -266,7 +266,7 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
                     }
                 }
                 16 => {
-                    let params = &super::poseidon2_bn254_t16::POSEIDON2_BN254_T16_PARAMS;
+                    let params = &super::POSEIDON2_BN254_T16_PARAMS;
                     let poseidon2 = Poseidon2::new(params);
                     // Safety: We checked that the types match
                     unsafe {
@@ -287,11 +287,10 @@ impl<F: PrimeField, const T: usize> Default for Poseidon2<F, T, 5> {
 mod test {
     use super::*;
     use crate::gadgets::poseidon2::{
-        poseidon2_bn254_t2::POSEIDON2_BN254_T2_PARAMS,
-        poseidon2_bn254_t3::POSEIDON2_BN254_T3_PARAMS,
-        poseidon2_bn254_t4::POSEIDON2_BN254_T4_PARAMS,
-        poseidon2_bn254_t8::POSEIDON2_BN254_T8_PARAMS,
+        POSEIDON2_BN254_T2_PARAMS, POSEIDON2_BN254_T3_PARAMS, POSEIDON2_BN254_T4_PARAMS,
+        POSEIDON2_BN254_T8_PARAMS,
     };
+    use ark_ff::{Field, UniformRand};
     use rand::thread_rng;
 
     const TESTRUNS: usize = 10;
@@ -321,6 +320,50 @@ mod test {
 
         assert_eq!(perm1, perm2);
         assert_ne!(perm1, perm3);
+    }
+
+    macro_rules! matches_upstream {
+        ($name:ident, $t:ident) => {
+            #[test]
+            fn $name() {
+                use taceo_poseidon2::bn254::$t;
+                let poseidon2 = Poseidon2::<ark_bn254::Fr, { $t::T }, 5>::default();
+                let mut rng = thread_rng();
+                for _ in 0..TESTRUNS {
+                    let input: [ark_bn254::Fr; $t::T] =
+                        std::array::from_fn(|_| ark_bn254::Fr::rand(&mut rng));
+                    assert_eq!(poseidon2.permutation(&input), $t::permutation(&input));
+                }
+            }
+        };
+    }
+    matches_upstream!(posedon2_bn254_t2_matches_upstream, t2);
+    matches_upstream!(posedon2_bn254_t3_matches_upstream, t3);
+    matches_upstream!(posedon2_bn254_t4_matches_upstream, t4);
+    matches_upstream!(posedon2_bn254_t8_matches_upstream, t8);
+    matches_upstream!(posedon2_bn254_t16_matches_upstream, t16);
+
+    #[cfg(any(feature = "rep3", feature = "shamir"))]
+    #[test]
+    fn sbox_powers_coefficients() {
+        use crate::gadgets::poseidon2::SboxPowers;
+        type F = ark_bn254::Fr;
+        let mut rng = thread_rng();
+        for _ in 0..TESTRUNS {
+            let y = F::rand(&mut rng);
+            let p = SboxPowers::new(&y);
+            assert_eq!(p.y2(), y.pow([2]));
+            assert_eq!(p.y4(), y.pow([4]));
+            assert_eq!(p.y5(), y.pow([5]));
+            assert_eq!(p.two_y(), F::from(2u64) * y);
+            assert_eq!(p.four_y(), F::from(4u64) * y);
+            assert_eq!(p.six_y2(), F::from(6u64) * y.pow([2]));
+            assert_eq!(p.four_y3(), F::from(4u64) * y.pow([3]));
+            assert_eq!(p.five_y(), F::from(5u64) * y);
+            assert_eq!(p.ten_y2(), F::from(10u64) * y.pow([2]));
+            assert_eq!(p.ten_y3(), F::from(10u64) * y.pow([3]));
+            assert_eq!(p.five_y4(), F::from(5u64) * y.pow([4]));
+        }
     }
 
     #[test]

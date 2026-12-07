@@ -2,11 +2,7 @@
 //!
 //! This module contains implementations of the Poseidon2 permutation.
 
-pub(crate) mod poseidon2_bn254_t16;
-pub(crate) mod poseidon2_bn254_t2;
-pub(crate) mod poseidon2_bn254_t3;
-pub(crate) mod poseidon2_bn254_t4;
-pub(crate) mod poseidon2_bn254_t8;
+pub(crate) mod poseidon2_bn254_accelerator;
 pub(crate) mod poseidon2_circom_accelerator;
 pub(crate) mod poseidon2_params;
 pub(crate) mod poseidon2_permutation;
@@ -16,18 +12,90 @@ pub(crate) mod poseidon2_shamir_circom_accelerator;
 pub(crate) mod rep3;
 #[cfg(feature = "shamir")]
 pub(crate) mod shamir;
-pub use poseidon2_bn254_t2::POSEIDON2_BN254_T2_PARAMS;
-pub use poseidon2_bn254_t3::POSEIDON2_BN254_T3_PARAMS;
-pub use poseidon2_bn254_t4::POSEIDON2_BN254_T4_PARAMS;
-pub use poseidon2_bn254_t8::POSEIDON2_BN254_T8_PARAMS;
-pub use poseidon2_bn254_t16::POSEIDON2_BN254_T16_PARAMS;
 #[cfg(feature = "rep3")]
 pub use poseidon2_circom_accelerator::CircomTraceBatchedHasher;
 pub use poseidon2_circom_accelerator::CircomTracePlainHasher;
-pub use poseidon2_params::Poseidon2Params;
+pub use poseidon2_params::{
+    POSEIDON2_BN254_T2_PARAMS, POSEIDON2_BN254_T3_PARAMS, POSEIDON2_BN254_T4_PARAMS,
+    POSEIDON2_BN254_T8_PARAMS, POSEIDON2_BN254_T16_PARAMS, Poseidon2Params,
+};
 pub use poseidon2_permutation::Poseidon2;
 #[cfg(feature = "shamir")]
 pub use poseidon2_shamir_circom_accelerator::CircomTraceShamirHasher;
+
+/// The powers of an opened Sbox input y = x - r, together with the public coefficients of the binomial expansions of x^2, x^4 and x^5 for x = y + r.
+///
+/// The small integer factors are applied with additions, which is cheaper than a field multiplication.
+#[cfg(any(feature = "rep3", feature = "shamir"))]
+pub(crate) struct SboxPowers<F> {
+    y: F,
+    y2: F,
+    y3: F,
+    y4: F,
+}
+
+#[cfg(any(feature = "rep3", feature = "shamir"))]
+impl<F: ark_ff::PrimeField> SboxPowers<F> {
+    pub(crate) fn new(y: &F) -> Self {
+        let y2 = y.square();
+        let y3 = y2 * y;
+        let y4 = y2.square();
+        Self { y: *y, y2, y3, y4 }
+    }
+
+    fn times_4(x: F) -> F {
+        x.double().double()
+    }
+
+    fn times_5(x: F) -> F {
+        Self::times_4(x) + x
+    }
+
+    pub(crate) fn y2(&self) -> F {
+        self.y2
+    }
+
+    pub(crate) fn y4(&self) -> F {
+        self.y4
+    }
+
+    pub(crate) fn y5(&self) -> F {
+        self.y4 * self.y
+    }
+
+    pub(crate) fn two_y(&self) -> F {
+        self.y.double()
+    }
+
+    pub(crate) fn four_y(&self) -> F {
+        Self::times_4(self.y)
+    }
+
+    pub(crate) fn six_y2(&self) -> F {
+        let two = self.y2.double();
+        two.double() + two
+    }
+
+    pub(crate) fn four_y3(&self) -> F {
+        Self::times_4(self.y3)
+    }
+
+    pub(crate) fn five_y(&self) -> F {
+        Self::times_5(self.y)
+    }
+
+    pub(crate) fn ten_y2(&self) -> F {
+        Self::times_5(self.y2).double()
+    }
+
+    pub(crate) fn ten_y3(&self) -> F {
+        Self::times_5(self.y3).double()
+    }
+
+    pub(crate) fn five_y4(&self) -> F {
+        Self::times_5(self.y4)
+    }
+}
 
 /// A struct holding data required for preprocessing the Sbox of the Poseidon2 permutation.
 ///

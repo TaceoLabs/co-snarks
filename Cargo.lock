@@ -5238,6 +5238,7 @@ dependencies = [
  "subtle",
  "taceo-ark-algebra",
  "taceo-mpc-net",
+ "taceo-poseidon2",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -5269,6 +5270,18 @@ dependencies = [
  "toml 1.1.6+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "taceo-poseidon2"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de6c6bdd8a6165baf839fbf37eb46d41b23db0c250dc06ef77fcb4cfc3368588"
+dependencies = [
+ "ark-bn254",
+ "ark-ff 0.6.0",
+ "ark-std 0.6.0",
+ "num-traits",
 ]
 
 [[package]]
