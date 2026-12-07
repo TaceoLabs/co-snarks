@@ -17,6 +17,9 @@
 db-path = "~/.cargo/advisory-db"
 # The url(s) of the advisory databases to use
 db-urls = ["https://github.com/rustsec/advisory-db"]
+# Report unmaintained crates anywhere in the dependency graph, not only direct
+# dependencies of the workspace (the default differs between cargo-deny versions)
+unmaintained = "all"
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
 ignore = [
@@ -38,11 +41,6 @@ ignore = [
 # * Critical - CVSS Score 9.0 - 10.0
 #severity-threshold =
 
-# If this is true, then cargo deny will use the git executable to fetch advisory database.
-# If this is false, then it uses a built-in git library.
-# Setting this to true can be helpful if you have special authentication requirements that cargo-deny does not support.
-# See Git Authentication for more information about setting up git authentication.
-git-fetch-with-cli = false
 
 # This section is considered when running `cargo deny check licenses`
 # More documentation for the licenses section can be found here:
@@ -58,10 +56,6 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
-    # Required for unicode files
-    "Unicode-DFS-2016",
-    # Required for ring
-    "OpenSSL",
     "CC0-1.0",
     "Unicode-3.0",
     "Zlib",
@@ -75,7 +69,6 @@ confidence-threshold = 0.8
 # aren't accepted for every possible crate as with the normal allow list
 exceptions = [
     # Each entry is the crate and version constraint, and its specific allow
-    { crate = "webpki-roots", allow = ["MPL-2.0", "CDLA-Permissive-2.0"] },
     { crate = "webpki-root-certs", allow = ["MPL-2.0", "CDLA-Permissive-2.0"] },
     { crate = "type_analysis", allow = ["GPL-3.0-or-later"] },
     { crate = "program_structure", allow = ["GPL-3.0-or-later"] },
@@ -88,30 +81,11 @@ exceptions = [
     { crate = "compiler", allow = ["GPL-3.0-or-later"] },
     { crate = "code_producers", allow = ["GPL-3.0-or-later"] },
     { crate = "circom_algebra", allow = ["GPL-3.0-or-later"] },
-    { crate = "sized-chunks", allow = ["MPL-2.0"] },
-    { crate = "bitmaps", allow = ["MPL-2.0"] },
-    { crate = "im", allow = ["MPL-2.0"] },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,
 # adding a clarification entry for it allows you to manually specify the
 # licensing information
-[[licenses.clarify]]
-# The name of the crate the clarification applies to
-name = "ring"
-# The optional version constraint for the crate
-# version = "*"
-# The SPDX expression for the license requirements of the crate
-expression = "MIT AND ISC AND OpenSSL"
-# One or more files in the crate's source used as the "source of truth" for
-# the license expression. If the contents match, the clarification will be used
-# when running the license check, otherwise the clarification will be ignored
-# and the crate will be checked normally, which may produce warnings or errors
-# depending on the rest of your configuration
-license-files = [
-    # Each entry is a crate relative path, and the (opaque) hash of its contents
-    { path = "LICENSE", hash = 0xbd0eed23 },
-]
 # Start of circom related license section
 [[licenses.clarify]]
 name = "circom_algebra"
