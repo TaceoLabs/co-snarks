@@ -4,11 +4,10 @@ use std::array;
 use super::Poseidon2;
 #[cfg(feature = "rep3")]
 use super::Poseidon2Precomputations;
-use crate::gadgets::poseidon2::{
-    poseidon2_bn254_t2::{WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_T2},
-    poseidon2_bn254_t3::{WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_T3},
-    poseidon2_bn254_t4::{WITNESS_INDICES_SIZE_T4, WITNESS_INDICES_T4},
-    poseidon2_bn254_t16::{WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T16},
+use super::poseidon2_bn254_accelerator::{
+    WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_SIZE_T4,
+    WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T2, WITNESS_INDICES_T3, WITNESS_INDICES_T4,
+    WITNESS_INDICES_T16,
 };
 #[cfg(feature = "rep3")]
 use crate::protocols::rep3::{self, Rep3PrimeFieldShare, arithmetic, id::PartyID};
@@ -66,35 +65,26 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         assert_eq!(D, 5);
         let (r, r2, r3, r4, r5) = precomp.get(precomp_offset);
 
-        let y2 = y.square();
-        let y3 = y2 * y;
-        let y4 = y2.square();
-        let five = F::from(5u64);
-        let ten = F::from(10u64);
-        let two = F::from(2u64);
-        let four = F::from(4u64);
-        let six = F::from(6u64);
+        let p = super::SboxPowers::new(y);
 
         // Trace
-        let input_square = rep3::arithmetic::add_public(*r2 + r * *y * two, y2, id);
+        let input_square = rep3::arithmetic::add_public(*r2 + r * p.two_y(), p.y2(), id);
         let input_quad = rep3::arithmetic::add_public(
-            *r4 + *r3 * *y * four + r2 * y2 * six + r * y3 * four,
-            y4,
+            *r4 + r3 * p.four_y() + r2 * p.six_y2() + r * p.four_y3(),
+            p.y4(),
             id,
         );
 
         let mut res = *r5;
-        res += r4 * (five * y);
-        res += r3 * (ten * y2);
-        res += r2 * (ten * y3);
-        res += r * (five * y4);
+        res += r4 * p.five_y();
+        res += r3 * p.ten_y2();
+        res += r2 * p.ten_y3();
+        res += r * p.five_y4();
 
         if id == PartyID::ID0 {
-            let y5 = y4 * y;
-            res.a += y5;
+            res.a += p.y5();
         } else if id == PartyID::ID1 {
-            let y5 = y4 * y;
-            res.b += y5;
+            res.b += p.y5();
         }
         (res, input_square, input_quad)
     }

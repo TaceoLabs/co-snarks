@@ -12,34 +12,51 @@ pub struct Poseidon2Params<F: PrimeField, const T: usize, const D: u64> {
     /// The diagonal of t x t matrix of the internal permutation. Each element is taken minus 1 for more efficient implementations.
     pub mat_internal_diag_m_1: &'static [F; T],
     /// The round constants of the external rounds.
-    pub round_constants_external: &'static Vec<[F; T]>,
+    pub round_constants_external: &'static [[F; T]],
     /// The round constants of the internal rounds.
-    pub round_constants_internal: &'static Vec<F>,
+    pub round_constants_internal: &'static [F],
 }
 
 impl<F: PrimeField, const T: usize, const D: u64> Poseidon2Params<F, T, D> {
-    pub(crate) fn new(
-        rounds_f: usize,
-        rounds_p: usize,
+    pub(crate) const fn new(
         mat_internal_diag_m_1: &'static [F; T],
-        round_constants_external: &'static Vec<[F; T]>,
-        round_constants_internal: &'static Vec<F>,
+        round_constants_external: &'static [[F; T]],
+        round_constants_internal: &'static [F],
     ) -> Self {
-        assert!(T == 2 || T == 3 || ((T <= 24) && (T.is_multiple_of(4))));
+        assert!(T == 2 || T == 3 || ((T <= 24) && T.is_multiple_of(4)));
         assert!(D % 2 == 1);
-        assert_eq!(rounds_f % 2, 0);
-        assert_eq!(round_constants_external.len(), rounds_f);
-        assert_eq!(round_constants_internal.len(), rounds_p);
-        let rounds_f_beginning = rounds_f / 2;
-        let rounds_f_end = rounds_f / 2;
+        let rounds_f = round_constants_external.len();
+        assert!(rounds_f.is_multiple_of(2));
 
         Self {
-            rounds_f_beginning,
-            rounds_f_end,
-            rounds_p,
+            rounds_f_beginning: rounds_f / 2,
+            rounds_f_end: rounds_f / 2,
+            rounds_p: round_constants_internal.len(),
             mat_internal_diag_m_1,
             round_constants_external,
             round_constants_internal,
         }
     }
 }
+
+/// Defines the parameter set of the BN254 scalar field for one state size. The constants are taken from the `taceo-poseidon2` crate.
+macro_rules! bn254_params {
+    ($name:ident, $t:ident, $size:literal) => {
+        #[doc = concat!("The Poseidon2 parameters for the BN254 scalar field with a state of size t=", $size, ".")]
+        pub static $name: Poseidon2Params<
+            ark_bn254::Fr,
+            { taceo_poseidon2::bn254::$t::T },
+            { taceo_poseidon2::bn254::$t::D },
+        > = Poseidon2Params::new(
+            &taceo_poseidon2::bn254::$t::MAT_DIAG_M_1,
+            &taceo_poseidon2::bn254::$t::EXTERNAL_RC,
+            &taceo_poseidon2::bn254::$t::INTERNAL_RC,
+        );
+    };
+}
+
+bn254_params!(POSEIDON2_BN254_T2_PARAMS, t2, 2);
+bn254_params!(POSEIDON2_BN254_T3_PARAMS, t3, 3);
+bn254_params!(POSEIDON2_BN254_T4_PARAMS, t4, 4);
+bn254_params!(POSEIDON2_BN254_T8_PARAMS, t8, 8);
+bn254_params!(POSEIDON2_BN254_T16_PARAMS, t16, 16);

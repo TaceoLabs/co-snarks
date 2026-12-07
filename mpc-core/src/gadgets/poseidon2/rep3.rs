@@ -1,6 +1,6 @@
 use std::array;
 
-use super::{Poseidon2, Poseidon2Precomputations};
+use super::{Poseidon2, Poseidon2Precomputations, SboxPowers};
 use crate::protocols::rep3::{
     Rep3PrimeFieldShare, Rep3State, arithmetic, id::PartyID, network::Rep3NetworkExt,
 };
@@ -365,24 +365,18 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         id: PartyID,
     ) -> Rep3PrimeFieldShare<F> {
         assert_eq!(D, 5);
-        let y2 = y.square();
-        let y3 = y2 * y;
-        let y4 = y2.square();
-        let five = F::from(5u64);
-        let ten = F::from(10u64);
+        let p = SboxPowers::new(y);
 
         let mut res = *r5;
-        res += r4 * (five * y);
-        res += r3 * (ten * y2);
-        res += r2 * (ten * y3);
-        res += r * (five * y4);
+        res += r4 * p.five_y();
+        res += r3 * p.ten_y2();
+        res += r2 * p.ten_y3();
+        res += r * p.five_y4();
 
         if id == PartyID::ID0 {
-            let y5 = y4 * y;
-            res.a += y5;
+            res.a += p.y5();
         } else if id == PartyID::ID1 {
-            let y5 = y4 * y;
-            res.b += y5;
+            res.b += p.y5();
         }
         res
     }
@@ -397,21 +391,16 @@ impl<F: PrimeField, const T: usize, const D: u64> Poseidon2<F, T, D> {
         id: PartyID,
     ) -> F {
         assert_eq!(D, 5);
-        let y2 = y.square();
-        let y3 = y2 * y;
-        let y4 = y2.square();
-        let five = F::from(5u64);
-        let ten = F::from(10u64);
+        let p = SboxPowers::new(y);
 
         let mut res = *r5;
-        res += *y * r4 * five;
-        res += y2 * r3 * ten;
-        res += y3 * r2 * ten;
-        res += y4 * r * five;
+        res += p.five_y() * r4;
+        res += p.ten_y2() * r3;
+        res += p.ten_y3() * r2;
+        res += p.five_y4() * r;
 
         if id == PartyID::ID0 {
-            let y5 = y4 * y;
-            res += y5;
+            res += p.y5();
         }
         res
     }

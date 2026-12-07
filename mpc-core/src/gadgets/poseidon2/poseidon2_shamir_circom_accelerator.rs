@@ -2,11 +2,10 @@ use std::array;
 
 use super::{Poseidon2, Poseidon2Precomputations};
 use crate::{
-    gadgets::poseidon2::{
-        poseidon2_bn254_t2::{WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_T2},
-        poseidon2_bn254_t3::{WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_T3},
-        poseidon2_bn254_t4::{WITNESS_INDICES_SIZE_T4, WITNESS_INDICES_T4},
-        poseidon2_bn254_t16::{WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T16},
+    gadgets::poseidon2::poseidon2_bn254_accelerator::{
+        WITNESS_INDICES_SIZE_T2, WITNESS_INDICES_SIZE_T3, WITNESS_INDICES_SIZE_T4,
+        WITNESS_INDICES_SIZE_T16, WITNESS_INDICES_T2, WITNESS_INDICES_T3, WITNESS_INDICES_T4,
+        WITNESS_INDICES_T16,
     },
     protocols::shamir::{ShamirPrimeFieldShare, ShamirState, arithmetic},
 };
@@ -30,14 +29,13 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
     }
 
     fn matmul_m4_shamir(input: &mut [ShamirPrimeFieldShare<F>; 4]) {
-        let two = F::from(2u64);
-        let four = F::from(4u64);
+        let double = |x: ShamirPrimeFieldShare<F>| x + x;
         let t_0 = input[0] + input[1];
         let t_1 = input[2] + input[3];
-        let t_2 = input[1] * two + t_1;
-        let t_3 = input[3] * two + t_0;
-        let t_4 = t_1 * four + t_3;
-        let t_5 = t_0 * four + t_2;
+        let t_2 = double(input[1]) + t_1;
+        let t_3 = double(input[3]) + t_0;
+        let t_4 = double(double(t_1)) + t_3;
+        let t_5 = double(double(t_0)) + t_2;
         let t_6 = t_3 + t_5;
         let t_7 = t_2 + t_4;
         input[0] = t_6;
@@ -126,18 +124,17 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
     }
 
     fn matmul_internal_shamir_shares(&self, input: &mut [ShamirPrimeFieldShare<F>; T]) {
-        let two = F::from(2u64);
         match T {
             2 => {
                 let sum = input[0] + input[1];
                 input[0] += &sum;
-                input[1] = input[1] * two + sum;
+                input[1] = input[1] + input[1] + sum;
             }
             3 => {
                 let sum = input[0] + input[1] + input[2];
                 input[0] += &sum;
                 input[1] += &sum;
-                input[2] = input[2] * two + sum;
+                input[2] = input[2] + input[2] + sum;
             }
             _ => {
                 let mut sum = input[0];
@@ -186,27 +183,19 @@ impl<F: PrimeField, const T: usize> Poseidon2<F, T, 5> {
         ShamirPrimeFieldShare<F>,
         ShamirPrimeFieldShare<F>,
     ) {
-        let y2 = y.square();
-        let y3 = y2 * y;
-        let y4 = y2.square();
-        let y5 = y4 * y;
-        let two = F::from(2u64);
-        let four = F::from(4u64);
-        let five = F::from(5u64);
-        let six = F::from(6u64);
-        let ten = F::from(10u64);
+        let p = super::SboxPowers::new(y);
 
         // x^2 = (r+y)^2; all Shamir parties add the public y-polynomial terms directly
         // (correct because sum_i lambda_i = 1 in Lagrange interpolation)
-        let input_square = *r2 + *r * (two * *y) + y2;
-        let input_quad = *r4 + *r3 * (four * *y) + *r2 * (six * y2) + *r * (four * y3) + y4;
+        let input_square = *r2 + *r * p.two_y() + p.y2();
+        let input_quad = *r4 + *r3 * p.four_y() + *r2 * p.six_y2() + *r * p.four_y3() + p.y4();
 
         let mut res = *r5;
-        res += *r4 * (five * *y);
-        res += *r3 * (ten * y2);
-        res += *r2 * (ten * y3);
-        res += *r * (five * y4);
-        res += y5;
+        res += *r4 * p.five_y();
+        res += *r3 * p.ten_y2();
+        res += *r2 * p.ten_y3();
+        res += *r * p.five_y4();
+        res += p.y5();
 
         (res, input_square, input_quad)
     }

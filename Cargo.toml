@@ -84,6 +84,14 @@ nom = "8"
 ruint = "1.20"
 subtle = "2.6"
 taceo-ark-algebra = "0.1.0"
+taceo-poseidon2 = { version = "0.3.2", default-features = false, features = [
+    "bn254",
+    "t2",
+    "t3",
+    "t4",
+    "t8",
+    "t16",
+] }
 thiserror = "2"
 toml = "1.1.6"
 tracing = { version = "0.1" }
