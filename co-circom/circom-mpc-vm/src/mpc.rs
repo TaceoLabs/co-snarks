@@ -4,8 +4,6 @@ use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use eyre::Result;
 use std::fmt;
 
-pub(crate) mod batched_plain;
-pub(crate) mod batched_rep3;
 pub(crate) mod plain;
 pub(crate) mod rep3;
 pub(crate) mod shamir;

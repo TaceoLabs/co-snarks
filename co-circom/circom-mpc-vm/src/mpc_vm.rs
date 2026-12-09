@@ -1,6 +1,4 @@
 use crate::accelerator::ComponentAcceleratorOutput;
-use crate::mpc::batched_plain::BatchedCircomPlainVmWitnessExtension;
-use crate::mpc::batched_rep3::{BatchedCircomRep3VmWitnessExtension, BatchedRep3VmType};
 use crate::mpc::plain::CircomPlainVmWitnessExtension;
 use crate::mpc::rep3::{CircomRep3VmWitnessExtension, Rep3VmType};
 use crate::mpc::shamir::{CircomShamirVmWitnessExtension, ShamirVmType};
@@ -63,23 +61,10 @@ pub struct WitnessExtension<F: PrimeField, C: VmCircomWitnessExtension<F>> {
     config: VMConfig,
 }
 
-/// Shorthand type for an instance of the MPC-VM that runs locally on a single machine without MPC
-/// and batching multiple inputs into a single run.
-///
-/// This type is mostly used for testing purposes, so use with care in production environments.
-pub type BatchedPlainWitnessExtension<F> =
-    WitnessExtension<F, BatchedCircomPlainVmWitnessExtension<F>>;
-
 /// Shorthand type for an instance of the MPC-VM that runs locally on a single machine without MPC.
 ///
 /// This type is mostly used for testing purposes, so use with care in production environments.
 pub type PlainWitnessExtension<F> = WitnessExtension<F, CircomPlainVmWitnessExtension<F>>;
-
-/// Shorthand type for the MPC-VM instantiated with a `Rep3` protocol and batching multiple inputs into a single run.
-///
-/// This is the only supported protocol at the moment.
-pub type BatchedRep3WitnessExtension<'a, F, N> =
-    WitnessExtension<F, BatchedCircomRep3VmWitnessExtension<'a, F, N>>;
 
 /// Shorthand type for the MPC-VM instantiated with a `Rep3` protocol.
 ///
@@ -1192,41 +1177,6 @@ impl<F: PrimeField + FieldUint> PlainWitnessExtension<F> {
     }
 }
 
-impl<F: PrimeField + FieldUint> BatchedPlainWitnessExtension<F> {
-    pub(crate) fn new(
-        parser: &CoCircomCompilerParsed<F>,
-        config: VMConfig,
-        batch_size: usize,
-    ) -> Self {
-        let mut signals = vec![Vec::with_capacity(batch_size); parser.amount_signals];
-        signals[0] = vec![F::one(); batch_size];
-        let batched_constant_table = parser
-            .constant_table
-            .iter()
-            .map(|constant| vec![*constant; batch_size])
-            .collect_vec();
-        Self {
-            driver: BatchedCircomPlainVmWitnessExtension::new(batch_size),
-            signal_to_witness: parser.signal_to_witness.clone(),
-            main: parser.main.clone(),
-            ctx: WitnessExtensionCtx::new(
-                signals,
-                batched_constant_table.clone(),
-                parser.fun_decls.clone(),
-                parser.templ_decls.clone(),
-                parser.string_table.clone(),
-                MpcAccelerator::for_circuit(parser),
-            ),
-            main_inputs: parser.main_inputs,
-            main_outputs: parser.main_outputs,
-            main_public_inputs: parser.num_public_input_signals(),
-            main_input_list: parser.main_input_list.clone(),
-            output_mapping: parser.output_mapping.clone(),
-            config,
-        }
-    }
-}
-
 impl<'a, F: PrimeField + FieldUint, N: Network> Rep3WitnessExtension<'a, F, N> {
     /// Create a new [Rep3WitnessExtension] VM
     pub fn new(
@@ -1250,47 +1200,6 @@ impl<'a, F: PrimeField + FieldUint, N: Network> Rep3WitnessExtension<'a, F, N> {
             ctx: WitnessExtensionCtx::new(
                 signals,
                 constant_table,
-                parser.fun_decls.clone(),
-                parser.templ_decls.clone(),
-                parser.string_table.clone(),
-                MpcAccelerator::for_circuit(parser),
-            ),
-            main_inputs: parser.main_inputs,
-            main_outputs: parser.main_outputs,
-            main_public_inputs: parser.num_public_input_signals(),
-            main_input_list: parser.main_input_list.clone(),
-            output_mapping: parser.output_mapping.clone(),
-            config,
-        })
-    }
-}
-
-impl<'a, F: PrimeField + FieldUint, N: Network> BatchedRep3WitnessExtension<'a, F, N> {
-    /// Create a new [BatchedRep3WitnessExtension] VM
-    pub fn new(
-        net: &'a N,
-        parser: &CoCircomCompilerParsed<F>,
-        config: VMConfig,
-        batch_size: usize,
-    ) -> eyre::Result<Self> {
-        let driver = BatchedCircomRep3VmWitnessExtension::new(net, config.a2b_type, batch_size)?;
-        let mut signals = vec![
-            BatchedRep3VmType::from(Vec::<F>::with_capacity(batch_size));
-            parser.amount_signals
-        ];
-        signals[0] = BatchedRep3VmType::from(vec![F::one(); batch_size]);
-        let batched_constant_table = parser
-            .constant_table
-            .iter()
-            .map(|constant| BatchedRep3VmType::from(vec![*constant; batch_size]))
-            .collect_vec();
-        Ok(Self {
-            driver,
-            signal_to_witness: parser.signal_to_witness.clone(),
-            main: parser.main.clone(),
-            ctx: WitnessExtensionCtx::new(
-                signals,
-                batched_constant_table,
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),

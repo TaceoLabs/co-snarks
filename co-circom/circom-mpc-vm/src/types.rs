@@ -4,10 +4,8 @@ use ark_ff::PrimeField;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    mpc::{
-        batched_plain::BatchedCircomPlainVmWitnessExtension, plain::CircomPlainVmWitnessExtension,
-    },
-    mpc_vm::{BatchedPlainWitnessExtension, PlainWitnessExtension, VMConfig, WitnessExtension},
+    mpc::plain::CircomPlainVmWitnessExtension,
+    mpc_vm::{PlainWitnessExtension, VMConfig, WitnessExtension},
     op_codes::CodeBlock,
 };
 
@@ -182,29 +180,6 @@ impl<F: PrimeField> CoCircomCompilerParsed<F> {
         F: mpc_core::uint::FieldUint,
     {
         PlainWitnessExtension::new(&self, vm_config)
-    }
-
-    /// Consumes `self` and constructs an instance of [`BatchedPlainWitnessExtension`].
-    ///
-    /// The plain witness extension allows local execution of the witness extension without
-    /// using MPC. Be cautious when using this method, as the resulting
-    /// witness and input will not be protected. Do not share sensitive data when using this feature.
-    ///
-    /// The difference to [`Self::to_plain_vm`] is that this version executes the same circuit
-    /// simultaneously with different inputs. This does NOT use folding or any other similar
-    /// techniques. It reduces multiplicative depth in contrast to running $n$ witness
-    /// extensions consecutively.
-    ///
-    /// This method is primarily intended for testing purposes.
-    pub fn to_batched_plain_vm(
-        self,
-        vm_config: VMConfig,
-        batch_size: usize,
-    ) -> WitnessExtension<F, BatchedCircomPlainVmWitnessExtension<F>>
-    where
-        F: mpc_core::uint::FieldUint,
-    {
-        BatchedPlainWitnessExtension::new(&self, vm_config, batch_size)
     }
 
     /// Get input names and sizes.
