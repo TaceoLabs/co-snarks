@@ -2,6 +2,25 @@
 
 
 
+## [0.11.0](https://github.com/TaceoLabs/co-snarks/compare/taceo-mpc-core-v0.10.1...taceo-mpc-core-v0.11.0)
+
+### ⛰️ Features
+
+
+- *(mpc-core)* [**breaking**] Poseidon2 over BLS12-381 and circom accelerators for t=8 and t=12 - ([5254e98](https://github.com/TaceoLabs/co-snarks/commit/5254e98e0f1364127ca9460927df0abfab64d015))
+
+### 🚜 Refactor
+
+
+- *(mpc-core)* [**breaking**] Use the Poseidon2 parameters of taceo-poseidon2 - ([8cf0c64](https://github.com/TaceoLabs/co-snarks/commit/8cf0c643f5e3508d609b16e389dfb8ff3d20470a))
+
+### ⚡ Performance
+
+
+- *(mpc-core)* Send and check garbled circuits with less copying and hashing - ([172f22a](https://github.com/TaceoLabs/co-snarks/commit/172f22a250cf4ce28a655fd70dded439e305c532))
+- *(mpc-core)* Fewer AND gates and less duplication in the Yao circuits - ([49101eb](https://github.com/TaceoLabs/co-snarks/commit/49101eb68c99d1c07b7c916248da339da0f4f6e3))
+
+
 ## [0.10.1](https://github.com/TaceoLabs/co-snarks/compare/taceo-mpc-core-v0.10.0...taceo-mpc-core-v0.10.1)
 
 ### ⛰️ Features

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/TaceoLabs/co-snarks/compare/taceo-co-circom-types-v0.6.0...taceo-co-circom-types-v0.7.0)
+
+### 🚜 Refactor
+
+
+- *(circom-mpc-vm)* [**breaking**] Remove the batched witness extension - ([f761f0d](https://github.com/TaceoLabs/co-snarks/commit/f761f0d8bff8b9f66cc4711c802f293de5ed67e7))
+
+
 ## [0.6.0](https://github.com/TaceoLabs/co-snarks/compare/co-circom-types-v0.5.0...co-circom-types-v0.6.0) (2025-11-06)
 
 
