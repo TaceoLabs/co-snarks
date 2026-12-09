@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1](https://github.com/TaceoLabs/co-snarks/compare/taceo-co-groth16-v0.10.0...taceo-co-groth16-v0.10.1)
+
+### Build
+
+
+- Release-plz fo co-groth16 and co-circom-types - ([60f7a16](https://github.com/TaceoLabs/co-snarks/commit/60f7a16f36a122f5ad36a4c82c50e5ad99883f2e))
+
+
 ## [0.10.0](https://github.com/TaceoLabs/co-snarks/compare/co-groth16-v0.9.0...co-groth16-v0.10.0) (2025-11-06)
 
 
