@@ -122,6 +122,9 @@ pub struct CoCircomCompilerParsed<F: PrimeField> {
     pub(crate) main_input_list: InputList,
     pub(crate) output_mapping: OutputMapping,
     pub(crate) public_inputs: Vec<String>,
+    /// Whether the circuit was compiled with full (O2) simplification. Accelerators which only compute the signals that survive it must not be used otherwise.
+    #[serde(default)]
+    pub(crate) fully_simplified: bool,
 }
 
 impl<F: PrimeField> CoCircomCompilerParsed<F> {
@@ -141,6 +144,7 @@ impl<F: PrimeField> CoCircomCompilerParsed<F> {
         main_input_list: InputList,
         output_mapping: OutputMapping,
         public_inputs: Vec<String>,
+        fully_simplified: bool,
     ) -> Self {
         Self {
             main,
@@ -155,6 +159,7 @@ impl<F: PrimeField> CoCircomCompilerParsed<F> {
             main_input_list,
             output_mapping,
             public_inputs,
+            fully_simplified,
         }
     }
 }

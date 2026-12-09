@@ -1,4 +1,4 @@
-use crate::accelerator::{ComponentAcceleratorOutput, MpcAcceleratorConfig};
+use crate::accelerator::ComponentAcceleratorOutput;
 use crate::mpc::batched_plain::BatchedCircomPlainVmWitnessExtension;
 use crate::mpc::batched_rep3::{BatchedCircomRep3VmWitnessExtension, BatchedRep3VmType};
 use crate::mpc::plain::CircomPlainVmWitnessExtension;
@@ -1180,7 +1180,7 @@ impl<F: PrimeField + FieldUint> PlainWitnessExtension<F> {
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),
-                MpcAccelerator::from_config(MpcAcceleratorConfig::from_env()),
+                MpcAccelerator::for_circuit(parser),
             ),
             main_inputs: parser.main_inputs,
             main_outputs: parser.main_outputs,
@@ -1215,7 +1215,7 @@ impl<F: PrimeField + FieldUint> BatchedPlainWitnessExtension<F> {
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),
-                MpcAccelerator::from_config(MpcAcceleratorConfig::from_env()),
+                MpcAccelerator::for_circuit(parser),
             ),
             main_inputs: parser.main_inputs,
             main_outputs: parser.main_outputs,
@@ -1253,7 +1253,7 @@ impl<'a, F: PrimeField + FieldUint, N: Network> Rep3WitnessExtension<'a, F, N> {
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),
-                MpcAccelerator::from_config(MpcAcceleratorConfig::from_env()),
+                MpcAccelerator::for_circuit(parser),
             ),
             main_inputs: parser.main_inputs,
             main_outputs: parser.main_outputs,
@@ -1294,7 +1294,7 @@ impl<'a, F: PrimeField + FieldUint, N: Network> BatchedRep3WitnessExtension<'a, 
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),
-                MpcAccelerator::from_config(MpcAcceleratorConfig::from_env()),
+                MpcAccelerator::for_circuit(parser),
             ),
             main_inputs: parser.main_inputs,
             main_outputs: parser.main_outputs,
@@ -1335,7 +1335,7 @@ impl<'a, F: PrimeField + FieldUint, N: Network> ShamirWitnessExtension<'a, F, N>
                 parser.fun_decls.clone(),
                 parser.templ_decls.clone(),
                 parser.string_table.clone(),
-                MpcAccelerator::from_config(MpcAcceleratorConfig::from_env()),
+                MpcAccelerator::for_circuit(parser),
             ),
             main_inputs: parser.main_inputs,
             main_outputs: parser.main_outputs,

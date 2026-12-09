@@ -4,6 +4,7 @@ use ark_ff::PrimeField;
 use eyre::bail;
 
 use crate::mpc::VmCircomWitnessExtension;
+use crate::types::CoCircomCompilerParsed;
 
 type AcceleratorFunction<F, C> = Box<
     dyn Fn(
@@ -138,6 +139,18 @@ impl<F: PrimeField, C: VmCircomWitnessExtension<F>> MpcAccelerator<F, C> {
     #[expect(unused)]
     pub fn full() -> Self {
         Self::from_config(Default::default())
+    }
+
+    /// The accelerators selected by the environment, without the ones which are unsound for the circuit.
+    ///
+    /// The Poseidon2 accelerator only computes the signals which survive full (O2) simplification, so for any other circuit the component is evaluated normally.
+    pub fn for_circuit(parser: &CoCircomCompilerParsed<F>) -> Self {
+        let mut config = MpcAcceleratorConfig::from_env();
+        if config.poseidon2 && !parser.fully_simplified {
+            tracing::debug!("circuit is not compiled with O2, disabling the Poseidon2 accelerator");
+            config.poseidon2 = false;
+        }
+        Self::from_config(config)
     }
 
     pub fn from_config(config: MpcAcceleratorConfig) -> Self {
