@@ -5,7 +5,6 @@
 use ark_ff::PrimeField;
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use circom_types::Witness;
-use core::panic;
 use eyre::{Context, ContextCompat};
 use mpc_core::protocols::rep3::{self, Rep3PrimeFieldShare, Rep3ShareVecType};
 use mpc_core::protocols::shamir::{self, ShamirPrimeFieldShare};
@@ -22,12 +21,6 @@ pub type Rep3SharedInput<F> = BTreeMap<String, Rep3InputType<F>>;
 
 /// A Shamir shared input type
 pub type ShamirSharedInput<F> = BTreeMap<String, ShamirInputType<F>>;
-
-/// A batched REP3 shared input type. Should be used with the batched witness extension
-pub type BatchedRep3SharedInput<F> = BTreeMap<String, Vec<Rep3InputType<F>>>;
-
-/// A shorthand type for batched witnesses. Produced by the batched witness extension
-pub type BatchedWitness<P, S> = SharedWitness<Vec<P>, Vec<S>>;
 
 /// A REP3 shared witness type
 pub type Rep3SharedWitness<F> = SharedWitness<F, Rep3PrimeFieldShare<F>>;
@@ -216,52 +209,6 @@ where
     #[serde(serialize_with = "ark_se", deserialize_with = "ark_de")]
     /// The secret-shared witness elements.
     pub witness: Vec<S>,
-}
-
-impl<P, S> BatchedWitness<P, S>
-where
-    P: CanonicalSerialize + CanonicalDeserialize + Clone,
-    S: CanonicalSerialize + CanonicalDeserialize + Clone,
-{
-    /// Transforms the [BatchedWitness] to a vec of ordinary [SharedWitness] instances.
-    pub fn unbatch(self) -> Vec<SharedWitness<P, S>> {
-        if self.public_inputs.is_empty() {
-            panic!("trying to unbatch an empty shared witness");
-        }
-        let batch_size = self.public_inputs[0].len();
-        let mut public_inputs = vec![Vec::with_capacity(self.public_inputs.len()); batch_size];
-        let mut witnesses = vec![Vec::with_capacity(self.witness.len()); batch_size];
-
-        for batched_public_input in self.public_inputs.into_iter() {
-            assert_eq!(
-                batched_public_input.len(),
-                batch_size,
-                "batch size not consistent in batched witness"
-            );
-            for (idx, public_input) in batched_public_input.into_iter().enumerate() {
-                public_inputs[idx].push(public_input);
-            }
-        }
-
-        for batched_witness in self.witness.into_iter() {
-            assert_eq!(
-                batched_witness.len(),
-                batch_size,
-                "batch size not consistent in batched witness"
-            );
-            for (idx, witness) in batched_witness.into_iter().enumerate() {
-                witnesses[idx].push(witness);
-            }
-        }
-        public_inputs
-            .into_iter()
-            .zip(witnesses)
-            .map(|(public_inputs, witness)| SharedWitness {
-                public_inputs,
-                witness,
-            })
-            .collect()
-    }
 }
 
 impl<F: PrimeField, S> SharedWitness<F, S>
