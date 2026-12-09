@@ -771,6 +771,7 @@ where
                 .collect(),
             output_mapping,
             public_inputs,
+            self.config.simplification == SimplificationLevel::O2(usize::MAX),
         ))
     }
 }
