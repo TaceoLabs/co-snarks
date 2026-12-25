@@ -67,6 +67,45 @@ impl<F: PrimeField> CircomPlainVmWitnessExtension<F> {
     }
 }
 
+/// Returns `Some(shift)` if the non-negative field element `b` is strictly less than
+/// `F::MODULUS_BIT_SIZE`, or `None` if `b >= F::MODULUS_BIT_SIZE`.
+#[inline(always)]
+pub(crate) fn shift_amount<F: FieldUint>(b: F) -> Option<usize> {
+    let shift = b.to_uint().try_to_usize()?;
+    (shift < F::MODULUS_BIT_SIZE as usize).then_some(shift)
+}
+
+impl<F: PrimeField + FieldUint> CircomPlainVmWitnessExtension<F> {
+    fn shift_r_non_negative(&self, a: F, b: F) -> F {
+        match shift_amount(b) {
+            Some(0) => a,
+            Some(shift) => {
+                let val = a.to_uint();
+                // result < p since shifting right only shrinks the value
+                F::from_uint_unchecked(&(val >> shift))
+            }
+            None => F::zero(),
+        }
+    }
+
+    fn shift_l_non_negative(&self, a: F, b: F) -> F {
+        // As circom: ((a * 2^shift) mod 2^bits) mod p, for the bits of the modulus. A shift
+        // by at least that many bits is therefore zero, and a smaller one drops the bits of
+        // a from `bits - shift` on. Without wide intermediates: the kept bits are below p.
+        match shift_amount(b) {
+            Some(0) => a,
+            Some(shift) => {
+                let bits = F::MODULUS_BIT_SIZE as usize;
+                let val = a.to_uint();
+                let keep = bits - shift;
+                let kept = val ^ ((val >> keep) << keep);
+                F::from_uint_unchecked(&kept) * F::from(2u64).pow([shift as u64])
+            }
+            None => F::zero(),
+        }
+    }
+}
+
 impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWitnessExtension<F> {
     type Public = F;
     type ArithmeticShare = F;
@@ -161,25 +200,19 @@ impl<F: PrimeField + FieldUint> VmCircomWitnessExtension<F> for CircomPlainVmWit
     }
 
     fn shift_r(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
-        let val = a.to_uint();
-        let shift = to_usize!(b);
-        // result < p since shifting right only shrinks the value
-        Ok(F::from_uint_unchecked(&(val >> shift)))
+        if self.is_negative(b) {
+            Ok(self.shift_l_non_negative(a, -b))
+        } else {
+            Ok(self.shift_r_non_negative(a, b))
+        }
     }
 
     fn shift_l(&mut self, a: Self::VmType, b: Self::VmType) -> Result<Self::VmType> {
-        // As circom: ((a * 2^shift) mod 2^bits) mod p, for the bits of the modulus. A shift
-        // by at least that many bits is therefore zero, and a smaller one drops the bits of
-        // a from `bits - shift` on. Without wide intermediates: the kept bits are below p.
-        let shift = to_usize!(b);
-        let bits = F::MODULUS_BIT_SIZE as usize;
-        if shift >= bits {
-            return Ok(F::zero());
+        if self.is_negative(b) {
+            Ok(self.shift_r_non_negative(a, -b))
+        } else {
+            Ok(self.shift_l_non_negative(a, b))
         }
-        let val = a.to_uint();
-        let keep = bits - shift;
-        let kept = val ^ ((val >> keep) << keep);
-        Ok(F::from_uint_unchecked(&kept) * F::from(2u64).pow([shift as u64]))
     }
 
     fn bool_not(&mut self, a: Self::VmType) -> Result<Self::VmType> {
