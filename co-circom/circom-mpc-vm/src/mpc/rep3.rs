@@ -1,6 +1,6 @@
 use super::{
     VmCircomWitnessExtension,
-    plain::{CircomPlainVmWitnessExtension, to_usize},
+    plain::{CircomPlainVmWitnessExtension, shift_amount, to_usize},
 };
 use crate::mpc_vm::VMConfig;
 use ark_ff::{One, PrimeField};
@@ -379,13 +379,11 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 bail!("shift_r of a public value by a shared one is not implemented for Rep3")
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
-                let bits = conversion::a2b_selector(a, self.net, &mut self.state)?;
-                let result = conversion::b2a_selector(
-                    &binary::shift_r_public(&bits, b),
-                    self.net,
-                    &mut self.state,
-                )?;
-                Ok(result.into())
+                if self.plain.is_negative(b) {
+                    Ok(self.shift_l_shared_by_non_negative_public(a, -b))
+                } else {
+                    self.shift_r_shared_by_non_negative_public(a, b)
+                }
             }
             (_, _) => bail!("shift_r by a shared value is not implemented for Rep3"),
         }
@@ -405,10 +403,11 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 }
             }
             (Rep3VmType::Arithmetic(a), Rep3VmType::Public(b)) => {
-                // As the plain VM, an error for a shift which does not fit a usize: circom
-                // shifts to the right for a shift above p / 2, which pow_2_public does not
-                to_usize!(b);
-                Ok(arithmetic::pow_2_public(a, b).into())
+                if self.plain.is_negative(b) {
+                    self.shift_r_shared_by_non_negative_public(a, -b)
+                } else {
+                    Ok(self.shift_l_shared_by_non_negative_public(a, b))
+                }
             }
             (_, _) => {
                 bail!("shift_l of a shared value by a shared one is not implemented for Rep3")
@@ -742,6 +741,40 @@ impl<F: PrimeField> std::fmt::Display for Rep3VmType<F> {
                 let (a, b) = arithmetic.ab();
                 f.write_str(&format!("Arithmetic (a: {a}, b: {b})"))
             }
+        }
+    }
+}
+
+impl<F: PrimeField + FieldUint, N: Network> CircomRep3VmWitnessExtension<'_, F, N> {
+    fn shift_r_shared_by_non_negative_public(
+        &mut self,
+        a: ArithmeticShare<F>,
+        b: F,
+    ) -> eyre::Result<Rep3VmType<F>> {
+        match shift_amount(b) {
+            Some(0) => Ok(a.into()),
+            Some(_) => {
+                let bits = conversion::a2b_selector(a, self.net, &mut self.state)?;
+                let result = conversion::b2a_selector(
+                    &binary::shift_r_public(&bits, b),
+                    self.net,
+                    &mut self.state,
+                )?;
+                Ok(result.into())
+            }
+            None => Ok(Rep3VmType::Public(F::zero())),
+        }
+    }
+
+    fn shift_l_shared_by_non_negative_public(&self, a: ArithmeticShare<F>, b: F) -> Rep3VmType<F> {
+        // As circom, a shift by at least the bits of the modulus is zero. For a
+        // smaller one this is a * 2^shift mod p, which is what circom gives only if
+        // a * 2^shift is below two to the bits of the modulus: circom drops the
+        // bits beyond them.
+        match shift_amount(b) {
+            Some(0) => a.into(),
+            Some(_) => arithmetic::pow_2_public(a, b).into(),
+            None => Rep3VmType::Public(F::zero()),
         }
     }
 }

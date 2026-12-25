@@ -1,4 +1,7 @@
-use super::{VmCircomWitnessExtension, plain::CircomPlainVmWitnessExtension};
+use super::{
+    VmCircomWitnessExtension,
+    plain::{CircomPlainVmWitnessExtension, shift_amount},
+};
 use crate::{mpc::plain::to_usize, mpc_vm::VMConfig};
 use ark_ff::{BigInteger, PrimeField};
 use co_circom_types::ShamirInputType;
@@ -502,14 +505,12 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 }
                 bail!("shift_r of a public value by a shared one is not implemented for Shamir")
             }
-            (a @ ShamirVmType::Arithmetic(_), ShamirVmType::Public(b)) => {
-                let shift = to_usize!(b);
-                if shift >= Self::WIDTH {
-                    return Ok(ShamirVmType::Public(F::zero()));
+            (ShamirVmType::Arithmetic(a), ShamirVmType::Public(b)) => {
+                if self.plain.is_negative(b) {
+                    Ok(self.shift_l_shared_by_non_negative_public(a, -b))
+                } else {
+                    self.shift_r_shared_by_non_negative_public(a, b)
                 }
-                // The bits from the shift on, as a number
-                let bits = self.bits(&[a], Self::WIDTH)?;
-                Ok(Self::compose(&self.bits_to_field(&bits[0][shift..])?).into())
             }
             (_, _) => bail!("shift_r by a shared value is not implemented for Shamir"),
         }
@@ -546,15 +547,11 @@ impl<F: PrimeField + FieldUint, N: Network> VmCircomWitnessExtension<F>
                 Ok(arithmetic::mul_public(factors[0], a).into())
             }
             (ShamirVmType::Arithmetic(a), ShamirVmType::Public(b)) => {
-                // As circom, a shift by at least the bits of the modulus is zero. For a
-                // smaller one this is a * 2^shift mod p, which is what circom gives only if
-                // a * 2^shift is below two to the bits of the modulus: circom drops the
-                // bits beyond them.
-                let shift = to_usize!(b);
-                if shift >= F::MODULUS_BIT_SIZE as usize {
-                    return Ok(ShamirVmType::Public(F::zero()));
+                if self.plain.is_negative(b) {
+                    self.shift_r_shared_by_non_negative_public(a, -b)
+                } else {
+                    Ok(self.shift_l_shared_by_non_negative_public(a, b))
                 }
-                Ok(arithmetic::mul_public(a, F::from(2u64).pow([shift as u64])).into())
             }
             (_, _) => {
                 bail!("shift_l of a shared value by a shared one is not implemented for Shamir")
@@ -890,6 +887,40 @@ impl<F: PrimeField> std::fmt::Display for ShamirVmType<F> {
             Self::Arithmetic(arithmetic) => {
                 f.write_str(&format!("Arithmetic ({})", arithmetic.inner()))
             }
+        }
+    }
+}
+
+impl<F: PrimeField + FieldUint, N: Network> CircomShamirVmWitnessExtension<'_, F, N> {
+    fn shift_r_shared_by_non_negative_public(
+        &mut self,
+        a: ArithmeticShare<F>,
+        b: F,
+    ) -> eyre::Result<ShamirVmType<F>> {
+        match shift_amount(b) {
+            Some(0) => Ok(a.into()),
+            Some(shift) => {
+                // The bits from the shift on, as a number
+                let bits = self.bits(&[ShamirVmType::Arithmetic(a)], Self::WIDTH)?;
+                Ok(Self::compose(&self.bits_to_field(&bits[0][shift..])?).into())
+            }
+            None => Ok(ShamirVmType::Public(F::zero())),
+        }
+    }
+
+    fn shift_l_shared_by_non_negative_public(
+        &self,
+        a: ArithmeticShare<F>,
+        b: F,
+    ) -> ShamirVmType<F> {
+        // As circom, a shift by at least the bits of the modulus is zero. For a
+        // smaller one this is a * 2^shift mod p, which is what circom gives only if
+        // a * 2^shift is below two to the bits of the modulus: circom drops the
+        // bits beyond them.
+        match shift_amount(b) {
+            Some(0) => a.into(),
+            Some(shift) => arithmetic::mul_public(a, F::from(2u64).pow([shift as u64])).into(),
+            None => ShamirVmType::Public(F::zero()),
         }
     }
 }

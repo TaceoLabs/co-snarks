@@ -6,3 +6,4 @@ mod shamir;
 mod shared_if_assert;
 mod shared_operators;
 mod shift_left;
+mod shift_right;
